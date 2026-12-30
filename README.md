@@ -1,17 +1,32 @@
 # pdf-expunge
 
-Redacts PDFs properly: it takes the words, pictures and drawings under your
-boxes out of the file, instead of drawing a black box over them. It also
-takes out what a PDF keeps off its pages, such as comments, bookmarks and
-attachments.
+Give pdf-expunge the page numbers and rectangles you want to redact. It takes
+the text and image content in those areas out of the file, instead of only
+drawing a black box over them, and then draws the black boxes. To remove a
+drawing, cover all of it with one box. If you cover only part of it, or cover
+it with several boxes, the original shape can stay in the file.
 
-**Status: alpha.** Look over the result before you share it.
+It also removes hidden information such as attachments and bookmarks. Visible
+comments and form values can still appear on the page.
+
+**Alpha release.** Review the finished PDF before sharing it.
+
+## Install
+
+You need Python 3.11 or later. With pip:
 
 ```
-uv add "pdf-expunge==0.1.0a1"      # or: pip install "pdf-expunge==0.1.0a1"
+pip install "pdf-expunge==0.1.0a1"
 ```
 
-Without the version you get 0.0.1, which only checks and removes nothing.
+With uv:
+
+```
+uv add "pdf-expunge==0.1.0a1"
+```
+
+Include the version number: pip and uv normally skip alpha releases. Version
+0.0.1 can check a PDF for text but can't redact it.
 
 ## Redact
 
@@ -23,20 +38,31 @@ result = redact(
     boxes={1: [(72, 700, 180, 715)]},
     must_not_remain=["Jane Example"],
 )
-with open("letter-redacted.pdf", "wb") as file:
+with open("letter-redacted.pdf", "xb") as file:
     file.write(result.pdf)
 
-result.report.pages            # by page: what was removed
-result.report.picture_pages    # pages that had to become pictures
-result.report.hidden_summary   # "2 bookmarks removed, 1 comment flattened"
+print(result.report.pages)            # by page: what was removed
+print(result.report.picture_pages)    # pages that had to become pictures
+print(result.report.hidden_summary)   # such as "2 bookmarks removed"; blank if none
 ```
 
-- **`boxes`** are `(x0, y0, x1, y1)` by page number, from 1. They are in
-  points from the page's bottom left, before any rotation: a PDF's own
-  coordinates. For a word from pdfplumber on an unrotated page that starts
-  at 0, 0, that is `(x0, page.height - bottom, x1, page.height - top)`.
-- **`must_not_remain`** is a safety net. If any of these words can still be
-  read on any page, boxed or not, you get an error and no PDF.
+`"xb"` stops with an error if the output file already exists. To run the
+example again, use a new file name.
+
+**`boxes`**: page numbers start at 1. Each rectangle is
+`(left, bottom, right, top)` in PDF points, before any page rotation.
+
+For a word from pdfplumber, on an unrotated page that starts at 0, 0, use:
+
+```python
+(word["x0"], page.height - word["bottom"], word["x1"], page.height - word["top"])
+```
+
+**`must_not_remain`**: words or phrases to look for on every page, including
+pages you didn't mark. The search ignores case and spaces, so "Ann" also
+matches "Joanne" and "Jan Newton". If it finds a match, `redact` raises
+`StillReadableError` and returns no PDF. It can't read words that exist only
+as pixels in an image, such as a scan with no text layer.
 
 On the command line, where an existing file is never overwritten:
 
@@ -54,21 +80,23 @@ been readable, and 2 when it couldn't run.
    replies, attachments, bookmarks, scripts, outside links, document
    properties, signatures and the pictures' own metadata are removed.
    Redaction marks another program left unapplied are applied.
-2. The text, pictures and drawings under the boxes are removed, and black
-   boxes are drawn.
-3. Each page with a box is compared with the original by two other readers,
-   PDFium and pdfminer: nothing may be left under a box, and nothing outside
-   the boxes may have changed.
+2. Text and image content under the boxes is removed, along with any drawing
+   that one box covers whole. Black boxes are drawn.
+3. Each page with a box is checked with PDFium and pdfminer. They look for
+   text, images and annotations left under each box, and compare the text and
+   appearance of the rest of the page before and after. Small differences in
+   how the page is drawn are allowed. A drawing left under a box is not
+   reported.
 4. A page that can't be changed safely, or fails a check, becomes a picture
    of the original with the boxes black. The report says which and why.
 
 ## Limits
 
 - It removes what is under the boxes. Finding what to box is up to you.
-- `must_not_remain` reads text. It can't see words inside a scan or a
-  picture, and it misses a word split by a hyphen at the end of a line.
+- `must_not_remain` misses a word split by a hyphen at the end of a line.
 - A page that becomes a picture can't be searched or selected.
-- A shape only partly under a box stays in the file, hidden by the box.
+- A shape that no single box covers whole normally stays in the file, even if
+  black boxes hide it.
 - A PDF that needs a password is refused. One that opens freely but is locked
   against editing works, and comes out unlocked.
 - Digital signatures are removed; changing the file would break them anyway.
@@ -104,9 +132,10 @@ still_readable("redacted.pdf", ["Jane Example"])   # {1: ["Jane Example"]}
 The keys are page numbers. The command exits with 0 when nothing was found,
 1 when something was, and 2 when the check couldn't run.
 
-It reads page text only: not pictures (so it finds nothing in a scan),
-comments, form fields, attachments or document properties. An empty result is
-not proof that a PDF is safe to share.
+It reads page text only. It can search a scan's text layer, if there is one,
+but not the picture itself. It doesn't read comments, form fields, attachments
+or document properties. An empty result is not proof that a PDF is safe to
+share.
 
 ## Where the method comes from
 
