@@ -1,0 +1,30 @@
+[build-system]
+requires = ["uv_build>=0.11.8,<0.15"]
+build-backend = "uv_build"
+
+[project]
+name = "pdf-expunge"
+version = "0.0.1"
+description = "PDF redaction tools. This first release checks whether words are still readable in a PDF; removing them comes next."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "pdf-expunge contributors" }]
+keywords = ["pdf", "redact", "redaction", "privacy", "pii"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+]
+dependencies = ["pypdfium2>=5.0,<6"]
+
+[project.scripts]
+pdf-expunge = "pdf_expunge.cli:main"
+
+[dependency-groups]
+dev = ["fpdf2>=2.8", "pytest>=8", "ruff>=0.9"]
+
+[tool.ruff]
+line-length = 100

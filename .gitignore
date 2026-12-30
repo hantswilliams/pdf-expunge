@@ -1,0 +1,9 @@
+.venv/
+dist/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+.env*
+# No PDFs: tests build their own, so no real document is ever committed
+*.pdf
