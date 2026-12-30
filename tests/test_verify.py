@@ -44,7 +44,7 @@ def pdf_of(*contents: bytes, build=None, keys=None) -> bytes:
 
 def saved(pdf: pikepdf.Pdf) -> bytes:
     buf = io.BytesIO()
-    pdf.save(buf)
+    pdf.save(buf, deterministic_id=True)     # not one made from the clock
     return buf.getvalue()
 
 
