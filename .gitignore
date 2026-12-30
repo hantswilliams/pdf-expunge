@@ -5,5 +5,6 @@ __pycache__/
 .ruff_cache/
 .DS_Store
 .env*
-# No PDFs: tests build their own, so no real document is ever committed
+# No PDFs, so no real document is ever committed; only the tests' made-up ones
 *.pdf
+!tests/fixtures/**/*.pdf

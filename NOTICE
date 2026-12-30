@@ -2,3 +2,10 @@ pdf-expunge
 Copyright 2026 pdf-expunge contributors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Parts are adapted from EmbedPDF's CloudPDF Runtime Additions,
+Copyright 2025-2026 CloudPDF LTD, Apache-2.0.
+
+Rules adapted from JPDFium, Copyright (c) 2026 Stirling Tools, MIT.
+
+See THIRD_PARTY_LICENSES for both notices.

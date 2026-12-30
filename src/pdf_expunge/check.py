@@ -3,14 +3,28 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 from collections.abc import Iterable
 
 import pypdfium2 as pdfium
+from pypdfium2 import raw
+
+from .errors import PasswordNeededError, UnreadablePdfError
 
 
-def _plain(text: str) -> str:
-    """Lower case, without spaces or line breaks."""
-    return "".join(text.casefold().split())
+def plain(text: str) -> str:
+    """Lower case, accents written one way, without spaces or line breaks."""
+    return "".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def wanted_words(words: Iterable[str]) -> dict[str, str]:
+    """Each word and its plain form."""
+    if isinstance(words, (str, bytes)):
+        raise TypeError("words must be a list of strings, not one string")
+    wanted = {word: plain(word) for word in words}
+    if not all(wanted.values()):
+        raise ValueError("a word to look for is blank")
+    return wanted
 
 
 def still_readable(pdf: str | os.PathLike[str] | bytes, words: Iterable[str]) -> dict[int, list[str]]:
@@ -21,17 +35,21 @@ def still_readable(pdf: str | os.PathLike[str] | bytes, words: Iterable[str]) ->
     text), comments, form fields, attachments or document properties. An
     empty result is not proof that a PDF is safe to share.
     """
-    if isinstance(words, str):
-        raise TypeError("words must be a list of strings, not one string")
-    wanted = {word: _plain(word) for word in words}
-    if not wanted or not all(wanted.values()):
-        raise ValueError("give at least one word, and no blank ones")
+    wanted = wanted_words(words)
+    if not wanted:
+        raise ValueError("give at least one word")
 
     found: dict[int, list[str]] = {}
-    with pdfium.PdfDocument(pdf) as document:
-        for number in range(len(document)):
-            text = _plain(document[number].get_textpage().get_text_bounded())
-            hits = [word for word, plain in wanted.items() if plain in text]
-            if hits:
-                found[number + 1] = hits
+    try:
+        with pdfium.PdfDocument(pdf) as document:
+            for number in range(len(document)):
+                # the whole text, not only what is inside the page's edges
+                text = plain(document[number].get_textpage().get_text_range())
+                hits = [word for word, form in wanted.items() if form in text]
+                if hits:
+                    found[number + 1] = hits
+    except pdfium.PdfiumError as error:
+        if getattr(error, "err_code", None) == raw.FPDF_ERR_PASSWORD:
+            raise PasswordNeededError("the PDF needs a password") from None
+        raise UnreadablePdfError("the PDF could not be read") from None
     return found
