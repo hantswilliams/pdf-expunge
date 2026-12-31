@@ -112,12 +112,12 @@ def _redact(data: bytes, boxes: dict[int, list], words: list[str]) -> Redaction:
     data, results = redact_pages(source, areas)
     data = _covered(data, areas, results)
 
-    data, finished, pictures = finish_bytes(data)
+    data, finished, image_counts = finish_bytes(data)
     hidden.update(finished)
-    if pictures["stripped"]:
-        hidden["picture_metadata"] = pictures["stripped"]
-    if pictures["unreadable"]:
-        raise HiddenDataError(f"{pictures['unreadable']} picture(s) too damaged to take their hidden data out")
+    if image_counts["stripped"]:
+        hidden["picture_metadata"] = image_counts["stripped"]
+    if image_counts["unreadable"]:
+        raise HiddenDataError(f"{image_counts['unreadable']} picture(s) too damaged to take their hidden data out")
     left = left_in(data)
     if left:
         raise HiddenDataError("hidden data is still in the PDF: " + ", ".join(sorted(left)))
