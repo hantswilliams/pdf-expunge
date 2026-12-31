@@ -3,36 +3,36 @@
 A PDF can carry names and IDs where no page shows them: bookmarks, comments
 and their replies, form-field values, attachments, link addresses, page
 labels, layer names, the tagged-PDF structure (alt text, copies of the text),
-app-private data, the document properties, XMP and the pictures' metadata.
+app-private data, the document properties, XMP and the images' metadata.
 
-Three steps, on a file's bytes:
+`redact()` calls three functions here, in this order, each on a file's bytes:
 
-- `clean_bytes`, before the pages are redacted. Unapplied redaction marks are
-  applied, attachments and bookmarks removed (a file that opened on its
-  bookmarks opens on its pages), and comments and form fields flattened into
-  the page: what they show becomes page content, redacted like the rest, and
-  what they hide (a note's text, a field's value, replies) goes. Outside
-  links, JavaScript and automatic actions, thumbnails, page-label text, the
-  tagged structure, XFA, portfolio and app data are removed, and layers get
-  plain names.
-- `finish_bytes`, once the pages are redacted: the copies of text that tagged
-  content keeps inside the page (`/ActualText`, `/Alt`, `/E`), the pictures'
-  metadata, XMP, the document properties and the file's ID.
-- `left`, on a written file: what is still in any of those places, by kind.
-  Counts only, never values.
+1. `clean_bytes`, before the pages are redacted. It removes what is listed
+   above, except what step 2 handles. Comments and form fields are drawn
+   into their page first, so what they show becomes page content and is
+   redacted like the rest; what they hide (a note's text, a field's value,
+   replies) is removed.
+2. `finish_bytes`, once the pages are redacted. It removes the copies of
+   text that tagged content keeps inside the page (`/ActualText`, `/Alt`,
+   `/E`), the images' metadata, XMP, the document properties and the
+   file's ID.
+3. `left_in`, on the finished file. It counts what is still in any of those
+   places, by kind. Counts only, never values. `redact()` raises
+   `HiddenDataError` if it finds anything. (`left` is the same on a PDF that
+   is already open.)
 
 The catalog and each page are rebuilt from a short list of what a cleaned
 file may keep (`CATALOG_KEEP`, `PAGE_KEEP`), not cleared of a list of what it
 may not: an attachment listed under `/AF` as well as in the name tree, a
 signature's name and certificates under `/Perms` and `/DSS`, and named
-destinations (resolved into the links that use them first) all go, and `left`
-finds any attached file or signature, wherever it hangs.
+destinations (resolved into the links that use them first) are all removed,
+and `left` finds any attached file or signature, wherever it hangs.
 
 How some of it is done:
 
 - Comments are every annotation that is not a link, a form field or a popup.
-- A link is kept only when it goes somewhere in the file (a destination, or a
-  GoTo or Named action). One with no action holds nothing and stays.
+- A link is kept only when it leads somewhere in the file (a destination, or
+  a GoTo or Named action). One with no action holds nothing and is kept.
 - qpdf draws a form field's value and every annotation that has a drawing
   into its page, and removes the rest. A field whose value qpdf cannot draw
   (it writes "?" for a character its font's encoding lacks) is removed rather
@@ -41,6 +41,13 @@ How some of it is done:
 - A redaction mark's area is its /QuadPoints when it has them, else its
   /Rect. Its overlay text is never drawn.
 - Replies to a comment are removed with it, before anything else.
+- A file that opened on its bookmarks opens on its pages; layers get plain
+  names.
+
+Words used here: an "image" is an image inside the PDF; a "picture" is a
+page that was replaced by an image (`pdf_expunge.flatten`). The public
+report still says "picture" for an image in three names, which are kept:
+`pictures_changed`, `pictures_removed` and the `picture_metadata` count.
 """
 from __future__ import annotations
 
@@ -94,7 +101,7 @@ CATALOG_KEYS = {"StructTreeRoot": "tagged_structure", "MarkInfo": None,
                 "SpiderInfo": "web_capture", "URI": "actions", "AA": "actions"}
 PAGE_KEYS = {"PieceInfo": "app_data", "AA": "actions", "Metadata": "page_metadata",
              "B": "article_threads", "StructParents": None}
-# What a cleaned file's catalog and pages may keep. Everything else goes,
+# What a cleaned file's catalog and pages may keep. Everything else is removed,
 # named above or not: a list of what to remove misses whatever the format
 # adds next (/AF, a PDF 2.0 file's attachments; /Perms and /DSS, a
 # signature's name and certificates).
@@ -126,23 +133,23 @@ MAX_DEPTH = 64         # outline, name-tree and form nesting followed this deep,
 
 
 def describe(counts: dict | None) -> str:
-    """What was taken out, in words: "12 bookmarks removed, 2 comments
+    """What was removed, in words: "12 bookmarks removed, 2 comments
     flattened, JavaScript". Empty when nothing was."""
     counts = counts or {}
     parts = []
     for key, (one, many) in COUNT_LABELS.items():
-        n = int(counts.get(key) or 0)
-        if n:
-            parts.append(f"{n} {one if n == 1 else many}")
-    parts += [KIND_LABELS.get(k, k.replace("_", " ")) for k in counts.get("removed") or []]
+        count = int(counts.get(key) or 0)
+        if count:
+            parts.append(f"{count} {one if count == 1 else many}")
+    parts += [KIND_LABELS.get(kind, kind.replace("_", " ")) for kind in counts.get("removed") or []]
     return ", ".join(parts)
 
 
 def changed(counts: dict | None) -> bool:
-    """Whether anything was taken out or rewritten (attachments included)."""
+    """Whether anything was removed or rewritten (attachments included)."""
     counts = counts or {}
     return bool(counts.get("removed")) or any(
-        int(counts.get(k) or 0) for k in COUNT_LABELS)
+        int(counts.get(key) or 0) for key in COUNT_LABELS)
 
 
 # ---- small readers -------------------------------------------------------------------
@@ -162,6 +169,7 @@ def _get(obj, path: str):
 
 
 def _drop(obj, key: str) -> bool:
+    """Delete `key` from `obj`; True when it was there with a value."""
     if not _has(obj, key):
         return False
     del obj[key]
@@ -169,7 +177,8 @@ def _drop(obj, key: str) -> bool:
 
 
 def _annots(page) -> list:
-    return [a for a in (page.get("/Annots") or []) if isinstance(a, Dictionary)]
+    """The page's annotations that are dictionaries."""
+    return [annotation for annotation in (page.get("/Annots") or []) if isinstance(annotation, Dictionary)]
 
 
 def _subtype(annot) -> str:
@@ -197,12 +206,18 @@ def _link_internal(link) -> bool | None:
     return str(action.get("/S", "")) in INTERNAL_ACTIONS
 
 
+def _is_outside_link(annotation) -> bool:
+    """A link that leaves the file or runs something."""
+    return _subtype(annotation) == "/Link" and _link_internal(annotation) is False
+
+
 def _outside_action(obj, key: str) -> bool:
+    """Whether the action under `key` runs code, opens a web address or file, or sends the form."""
     value = obj.get(key) if isinstance(obj, Dictionary) else None
     if not isinstance(value, Dictionary):
         return False
     text = value.unparse()
-    return any(a.encode() in text for a in OUTSIDE_ACTIONS)
+    return any(name.encode() in text for name in OUTSIDE_ACTIONS)
 
 
 def _outline_items(pdf: pikepdf.Pdf) -> list:
@@ -232,9 +247,10 @@ def _tree_entries(node, key: str, depth: int = 0) -> list:
     return out
 
 
-def _is(obj, kind: str) -> bool:
+def _is(obj, type_name: str) -> bool:
+    """Whether the object's /Type is `type_name`."""
     try:
-        return isinstance(obj, (Dictionary, Stream)) and obj.get("/Type") == Name(kind)
+        return isinstance(obj, (Dictionary, Stream)) and obj.get("/Type") == Name(type_name)
     except (pikepdf.PdfError, ValueError, TypeError):
         return False
 
@@ -243,42 +259,46 @@ def _attached(pdf: pikepdf.Pdf) -> int:
     """How many attached files the file holds outside the two places with a
     count of their own (the name tree, a file-attachment comment): a file
     specification that embeds a file, wherever it hangs (/AF on the catalog,
-    a page or a picture), or an embedded file with no specification."""
-    own = [v for v in _tree_entries(_get(pdf.Root, "Names/EmbeddedFiles"), "/Names") if isinstance(v, Dictionary)]
+    a page or an image), or an embedded file with no specification."""
+    own_specs = [value for value in _tree_entries(_get(pdf.Root, "Names/EmbeddedFiles"), "/Names")
+                 if isinstance(value, Dictionary)]
     for page in pdf.pages:
-        own += [a.FS for a in _annots(page.obj)
-                if _subtype(a) == "/FileAttachment" and isinstance(a.get("/FS"), Dictionary)]
-    counted = {spec.objgen for spec in own if spec.is_indirect}
+        own_specs += [annotation.FS for annotation in _annots(page.obj)
+                if _subtype(annotation) == "/FileAttachment" and isinstance(annotation.get("/FS"), Dictionary)]
+    counted = {spec.objgen for spec in own_specs if spec.is_indirect}
 
     def files_of(spec) -> set:
-        ef = spec.get("/EF")
-        return {v.objgen for _, v in (ef.items() if isinstance(ef, Dictionary) else ()) if isinstance(v, Stream)}
-    held = set().union(*(files_of(spec) for spec in own)) if own else set()
-    specs = [o for o in pdf.objects if isinstance(o, Dictionary) and ("/EF" in o or _is(o, "/Filespec"))]
+        embedded = spec.get("/EF")
+        if not isinstance(embedded, Dictionary):
+            return set()
+        return {value.objgen for _, value in embedded.items() if isinstance(value, Stream)}
+    held = set().union(*(files_of(spec) for spec in own_specs)) if own_specs else set()
+    specs = [obj for obj in pdf.objects if isinstance(obj, Dictionary) and ("/EF" in obj or _is(obj, "/Filespec"))]
     for spec in specs:
         held |= files_of(spec)
-    stray = sum(1 for o in pdf.objects if isinstance(o, Stream) and _is(o, "/EmbeddedFile") and o.objgen not in held)
+    stray = sum(1 for obj in pdf.objects
+                if isinstance(obj, Stream) and _is(obj, "/EmbeddedFile") and obj.objgen not in held)
     return sum(1 for spec in specs if spec.objgen not in counted) + stray
 
 
 def _signatures(pdf: pikepdf.Pdf) -> int:
     """Signature data: the catalog's /Perms and /DSS, and any signature
     dictionary (the signer's name, place, reason, contact and certificate)."""
-    n = sum(1 for key in SIGNATURE_KEYS if _has(pdf.Root, key))
+    count = sum(1 for key in SIGNATURE_KEYS if _has(pdf.Root, key))
     for obj in pdf.objects:
         if isinstance(obj, Dictionary) and (_is(obj, "/Sig") or _is(obj, "/DocTimeStamp") or _is(obj, "/DSS")
                                             or ("/ByteRange" in obj and "/Contents" in obj)):
-            n += 1
-    return n
+            count += 1
+    return count
 
 
 def _named_dests(pdf: pikepdf.Pdf) -> dict[str, object]:
     """Every named destination: the name tree's, and the catalog's own
     (PDF 1.1). A name is text someone chose, a heading as often as not."""
     out: dict[str, object] = {}
-    old = pdf.Root.get("/Dests")
-    if isinstance(old, Dictionary):
-        for key, value in old.items():
+    catalog_dests = pdf.Root.get("/Dests")
+    if isinstance(catalog_dests, Dictionary):
+        for key, value in catalog_dests.items():
             out[str(key)] = value
             out[str(key).lstrip("/")] = value
     node = _get(pdf.Root, "Names/Dests")
@@ -288,8 +308,8 @@ def _named_dests(pdf: pikepdf.Pdf) -> dict[str, object]:
             return
         pairs = node.get("/Names")
         if isinstance(pairs, Array):
-            for i in range(0, len(pairs) - 1, 2):
-                out[str(pairs[i])] = pairs[i + 1]
+            for index in range(0, len(pairs) - 1, 2):
+                out[str(pairs[index])] = pairs[index + 1]
         for kid in node.get("/Kids") or []:
             walk(kid, depth + 1)
     walk(node, 0)
@@ -312,8 +332,8 @@ def _explicit(dest, table: dict):
 
 
 def _resolve_dests(pdf: pikepdf.Pdf) -> int:
-    """Named destinations out: each link that goes to one goes to its page
-    instead, and the names are dropped. -> how many names there were."""
+    """Named destinations removed: each link that leads to one leads to its
+    page instead, and the names are dropped. -> how many names there were."""
     table = _named_dests(pdf)
 
     def fix(holder, key) -> None:
@@ -327,13 +347,13 @@ def _resolve_dests(pdf: pikepdf.Pdf) -> int:
             holder[key] = target
 
     for page in pdf.pages:
-        for a in _annots(page.obj):
-            fix(a, "/Dest")
-            action = a.get("/A")
+        for annotation in _annots(page.obj):
+            fix(annotation, "/Dest")
+            action = annotation.get("/A")
             if isinstance(action, Dictionary) and action.get("/S") == Name.GoTo:
                 fix(action, "/D")
                 if "/D" not in action:
-                    del a["/A"]
+                    del annotation["/A"]
     opening = pdf.Root.get("/OpenAction")
     if isinstance(opening, Dictionary) and opening.get("/S") == Name.GoTo:
         fix(opening, "/D")
@@ -341,7 +361,7 @@ def _resolve_dests(pdf: pikepdf.Pdf) -> int:
             del pdf.Root["/OpenAction"]
     elif opening is not None and not isinstance(opening, (Array, Dictionary)):
         del pdf.Root["/OpenAction"]
-    names = len({str(k).lstrip("/") for k in table})
+    names = len({str(name).lstrip("/") for name in table})
     _drop(pdf.Root, "/Dests")
     if _get(pdf.Root, "Names/Dests") is not None:
         del pdf.Root.Names["/Dests"]
@@ -351,19 +371,19 @@ def _resolve_dests(pdf: pikepdf.Pdf) -> int:
 def _keep_only(pdf: pikepdf.Pdf, removed: set) -> None:
     """The catalog and each page down to what a cleaned file may keep
     (CATALOG_KEEP, PAGE_KEEP), and no associated-files list on anything.
-    Records the kinds that went in `removed`."""
-    cat = pdf.Root
-    for key in [k for k in cat.keys() if k not in CATALOG_KEEP]:
+    Records the kinds that were removed in `removed`."""
+    catalog = pdf.Root
+    for key in [name for name in catalog.keys() if name not in CATALOG_KEEP]:
         kind = CATALOG_KEYS.get(key.lstrip("/"), "other_data")
         if key in SIGNATURE_KEYS:
             kind = "signature_data"
         elif key in ("/Names", "/AF"):
             kind = None                 # counted: attachments, named destinations, JavaScript
-        del cat[key]
+        del catalog[key]
         if kind:
             removed.add(kind)
     for page in pdf.pages:
-        for key in [k for k in page.obj.keys() if k not in PAGE_KEEP]:
+        for key in [name for name in page.obj.keys() if name not in PAGE_KEEP]:
             kind = PAGE_KEYS.get(key.lstrip("/"), "other_data")
             del page.obj[key]
             if kind and key != "/AF":
@@ -376,21 +396,23 @@ def _keep_only(pdf: pikepdf.Pdf, removed: set) -> None:
 def _other_data(pdf: pikepdf.Pdf) -> int:
     """Catalog and page entries a cleaned file doesn't keep and no other
     kind counts."""
-    known = {f"/{k}" for k in CATALOG_KEYS} | set(SIGNATURE_KEYS) | {"/Names", "/Dests", "/Outlines", "/AcroForm", "/AF"}
-    n = sum(1 for k in pdf.Root.keys() if k not in CATALOG_KEEP and k not in known)
+    known = ({f"/{key}" for key in CATALOG_KEYS} | set(SIGNATURE_KEYS)
+             | {"/Names", "/Dests", "/Outlines", "/AcroForm", "/AF"})
+    count = sum(1 for key in pdf.Root.keys() if key not in CATALOG_KEEP and key not in known)
     names = pdf.Root.get("/Names")
     if isinstance(names, Dictionary):
-        n += sum(1 for k in names.keys() if k not in ("/Dests", "/EmbeddedFiles", "/JavaScript"))
-    page_known = {f"/{k}" for k in PAGE_KEYS} | {"/Thumb", "/AF"}
+        count += sum(1 for key in names.keys() if key not in ("/Dests", "/EmbeddedFiles", "/JavaScript"))
+    page_known = {f"/{key}" for key in PAGE_KEYS} | {"/Thumb", "/AF"}
     for page in pdf.pages:
-        n += sum(1 for k in page.obj.keys() if k not in PAGE_KEEP and k not in page_known)
-    return n
+        count += sum(1 for key in page.obj.keys() if key not in PAGE_KEEP and key not in page_known)
+    return count
 
 
 def _ocgs(pdf: pikepdf.Pdf) -> list:
+    """The file's layers (optional content groups), each once, in a fixed order."""
     ocgs = _get(pdf.Root, "OCProperties/OCGs")
-    found = [o for o in (ocgs or []) if isinstance(o, Dictionary)]
-    return sorted({o.objgen: o for o in found}.values(), key=lambda o: o.objgen)
+    found = [ocg for ocg in (ocgs or []) if isinstance(ocg, Dictionary)]
+    return sorted({ocg.objgen: ocg for ocg in found}.values(), key=lambda ocg: ocg.objgen)
 
 
 def _content_streams(pdf: pikepdf.Pdf) -> list[Stream]:
@@ -405,21 +427,23 @@ def _content_streams(pdf: pikepdf.Pdf) -> list[Stream]:
             return True
         return False
 
-    def forms(res, depth):
-        xobjects = res.get("/XObject") if isinstance(res, Dictionary) else None
-        for x in (xobjects.values() if isinstance(xobjects, Dictionary) else ()):
-            if isinstance(x, Stream) and x.get("/Subtype") == Name.Form and add(x) and depth < MAX_DEPTH:
-                forms(x.get("/Resources"), depth + 1)
+    def add_forms(resources, depth):
+        xobjects = resources.get("/XObject") if isinstance(resources, Dictionary) else None
+        for xobject in (xobjects.values() if isinstance(xobjects, Dictionary) else ()):
+            is_form = isinstance(xobject, Stream) and xobject.get("/Subtype") == Name.Form
+            if is_form and add(xobject) and depth < MAX_DEPTH:
+                add_forms(xobject.get("/Resources"), depth + 1)
 
     for page in pdf.pages:
         contents = page.obj.get("/Contents")
-        for s in (contents if isinstance(contents, Array) else [contents]):
-            add(s)
-        forms(page.obj.get("/Resources"), 0)
+        for stream in (contents if isinstance(contents, Array) else [contents]):
+            add(stream)
+        add_forms(page.obj.get("/Resources"), 0)
     return out
 
 
 def _xmp_left(pdf: pikepdf.Pdf) -> int:
+    """1 when the catalog still holds XMP metadata, else 0."""
     meta = pdf.Root.get("/Metadata")
     if meta is None:
         return 0
@@ -436,39 +460,40 @@ def _xmp_left(pdf: pikepdf.Pdf) -> int:
 def left(pdf: pikepdf.Pdf) -> dict[str, int]:
     """What a written PDF still keeps off its pages, by kind."""
     found: Counter = Counter()
-    cat = pdf.Root
+    catalog = pdf.Root
     found["bookmarks"] += len(_outline_items(pdf))
     for page in pdf.pages:
-        annots = _annots(page.obj)
-        found["comments"] += sum(1 for a in annots if _subtype(a) not in NOT_COMMENTS)
-        found["form_fields"] += sum(1 for a in annots if _subtype(a) == "/Widget")
-        found["outside_links"] += sum(1 for a in annots if _subtype(a) == "/Link" and _link_internal(a) is False)
+        annotations = _annots(page.obj)
+        found["comments"] += sum(1 for annotation in annotations if _subtype(annotation) not in NOT_COMMENTS)
+        found["form_fields"] += sum(1 for annotation in annotations if _subtype(annotation) == "/Widget")
+        found["outside_links"] += sum(1 for annotation in annotations if _is_outside_link(annotation))
         for key, kind in PAGE_KEYS.items():
             if kind and _has(page.obj, f"/{key}"):
                 found[kind] += 1
         if _has(page.obj, "/Thumb"):
             found["thumbnails"] += 1
     # an attached file wherever it hangs, not only in the name tree: /AF on
-    # the catalog, a page or a picture keeps one reachable too
-    found["attachments"] += len(_tree_entries(_get(cat, "Names/EmbeddedFiles"), "/Names")) + _attached(pdf)
+    # the catalog, a page or an image keeps one reachable too
+    found["attachments"] += len(_tree_entries(_get(catalog, "Names/EmbeddedFiles"), "/Names")) + _attached(pdf)
     found["signature_data"] += _signatures(pdf)
-    found["named_destinations"] += len({str(k).lstrip("/") for k in _named_dests(pdf)})
+    found["named_destinations"] += len({str(kind).lstrip("/") for kind in _named_dests(pdf)})
     found["other_data"] += _other_data(pdf)
-    found["form_fields"] += _has(cat, "/AcroForm")
-    found["page_labels"] += sum(1 for label in _tree_entries(cat.get("/PageLabels"), "/Nums")
+    found["form_fields"] += _has(catalog, "/AcroForm")
+    found["page_labels"] += sum(1 for label in _tree_entries(catalog.get("/PageLabels"), "/Nums")
                                 if isinstance(label, Dictionary) and str(label.get("/P", "")))
     found["xmp"] += _xmp_left(pdf)
     for key, kind in CATALOG_KEYS.items():
-        if kind and _has(cat, f"/{key}"):
+        if kind and _has(catalog, f"/{key}"):
             found[kind] += 1
-    found["actions"] += _outside_action(cat, "/OpenAction")
-    found["javascript"] += _get(cat, "Names/JavaScript") is not None
-    found["layers"] += sum(1 for o in _ocgs(pdf) if not PLAIN_LAYER.fullmatch(str(o.get("/Name", ""))))
-    found["tagged_text"] += sum(len(TAGGED_KEYS.findall(s.read_bytes())) for s in _content_streams(pdf))
-    return {k: v for k, v in found.items() if v}
+    found["actions"] += _outside_action(catalog, "/OpenAction")
+    found["javascript"] += _get(catalog, "Names/JavaScript") is not None
+    found["layers"] += sum(1 for ocg in _ocgs(pdf) if not PLAIN_LAYER.fullmatch(str(ocg.get("/Name", ""))))
+    found["tagged_text"] += sum(len(TAGGED_KEYS.findall(stream.read_bytes())) for stream in _content_streams(pdf))
+    return {kind: count for kind, count in found.items() if count}
 
 
 def left_in(data: bytes) -> dict[str, int]:
+    """`left`, on a file's bytes."""
     with pikepdf.open(io.BytesIO(data)) as pdf:
         return left(pdf)
 
@@ -480,10 +505,10 @@ def _quads(mark) -> list[tuple[float, float, float, float]]:
     /QuadPoints, else its /Rect."""
     quads = mark.get("/QuadPoints")
     if isinstance(quads, Array) and len(quads) >= 8 and len(quads) % 8 == 0:
-        nums = [float(v) for v in quads]
+        numbers = [float(v) for v in quads]
         out = []
-        for i in range(0, len(nums), 8):
-            xs, ys = nums[i:i + 8:2], nums[i + 1:i + 8:2]
+        for index in range(0, len(numbers), 8):
+            xs, ys = numbers[index:index + 8:2], numbers[index + 1:index + 8:2]
             out.append((min(xs), min(ys), max(xs), max(ys)))
         return out
     x0, y0, x1, y1 = (float(v) for v in mark.Rect)
@@ -492,42 +517,46 @@ def _quads(mark) -> list[tuple[float, float, float, float]]:
 
 def _fill(mark) -> bytes:
     """The paint operator for a mark's interior colour, black without one."""
-    ic = mark.get("/IC")
-    nums = [float(v) for v in ic] if isinstance(ic, Array) else []
-    if len(nums) == 1:
-        return b"%g g" % nums[0]
-    if len(nums) == 3:
-        return b"%g %g %g rg" % tuple(nums)
-    if len(nums) == 4:
-        return b"%g %g %g %g k" % tuple(nums)
+    colour = mark.get("/IC")
+    numbers = [float(v) for v in colour] if isinstance(colour, Array) else []
+    if len(numbers) == 1:
+        return b"%g g" % numbers[0]
+    if len(numbers) == 3:
+        return b"%g %g %g rg" % tuple(numbers)
+    if len(numbers) == 4:
+        return b"%g %g %g %g k" % tuple(numbers)
     return b"0 g"
 
 
 def _touches(rect, boxes) -> bool:
+    """Whether an annotation's rectangle overlaps one of the boxes."""
     try:
         x0, y0, x1, y1 = (float(v) for v in rect)
     except (TypeError, ValueError):
         return False
     x0, x1, y0, y1 = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
-    return any(x0 < b[2] and b[0] < x1 and y0 < b[3] and b[1] < y1 for b in boxes)
+    return any(x0 < box[2] and box[0] < x1 and y0 < box[3] and box[1] < y1 for box in boxes)
 
 
-def _remove_annots(page, drop) -> None:
-    """Take the annotations `drop` says go out of the page, with their popups."""
+def _remove_annots(page, should_remove) -> None:
+    """Remove from the page the annotations for which `should_remove` is true, with their popups."""
     annots = page.get("/Annots")
     if not isinstance(annots, Array):
         return
     items = list(annots)
-    gone = {k for k, a in enumerate(items) if isinstance(a, Dictionary) and drop(a)}
-    if not gone:
+    removed_indexes = {index for index, annotation in enumerate(items)
+                       if isinstance(annotation, Dictionary) and should_remove(annotation)}
+    if not removed_indexes:
         return
     # one written inside the list has no object number to know its popup by
-    numbers = {items[k].objgen for k in gone if items[k].is_indirect}
+    removed_objgens = {items[index].objgen for index in removed_indexes if items[index].is_indirect}
 
-    def popup_of_gone(a) -> bool:
-        return (isinstance(a, Dictionary) and _subtype(a) == "/Popup" and isinstance(a.get("/Parent"), Dictionary)
-                and a.Parent.objgen in numbers)
-    page.Annots = Array([a for k, a in enumerate(items) if k not in gone and not popup_of_gone(a)])
+    def popup_of_removed(annotation) -> bool:
+        return (isinstance(annotation, Dictionary) and _subtype(annotation) == "/Popup"
+                and isinstance(annotation.get("/Parent"), Dictionary)
+                and annotation.Parent.objgen in removed_objgens)
+    page.Annots = Array([annotation for index, annotation in enumerate(items)
+                         if index not in removed_indexes and not popup_of_removed(annotation)])
 
 
 def lift_marks(data: bytes) -> tuple[bytes, dict[int, list], int]:
@@ -539,17 +568,17 @@ def lift_marks(data: bytes) -> tuple[bytes, dict[int, list], int]:
     boxes: dict[int, list] = {}
     marks = 0
     with pikepdf.open(io.BytesIO(data)) as pdf:
-        for i, page in enumerate(pdf.pages):
-            found = [a for a in _annots(page.obj) if _subtype(a) == "/Redact"]
+        for page_index, page in enumerate(pdf.pages):
+            found = [annotation for annotation in _annots(page.obj) if _subtype(annotation) == "/Redact"]
             if found:
                 marks += len(found)
-                boxes[i] = [box for mark in found for box in _quads(mark)]
-                _remove_annots(page.obj, lambda a: _subtype(a) == "/Redact")
+                boxes[page_index] = [box for mark in found for box in _quads(mark)]
+                _remove_annots(page.obj, lambda annotation: _subtype(annotation) == "/Redact")
         if not marks:
             return data, {}, 0
-        buf = io.BytesIO()
-        pdf.save(buf)
-    return buf.getvalue(), boxes, marks
+        buffer = io.BytesIO()
+        pdf.save(buffer)
+    return buffer.getvalue(), boxes, marks
 
 
 def drop_annotations(data: bytes, boxes: dict[int, list]) -> bytes:
@@ -557,54 +586,56 @@ def drop_annotations(data: bytes, boxes: dict[int, list]) -> bytes:
     a link holds its address, or says where the words were."""
     with pikepdf.open(io.BytesIO(data)) as pdf:
         before = after = 0
-        for i, page_boxes in boxes.items():
-            page = pdf.pages[i].obj
+        for page_index, boxes_on_page in boxes.items():
+            page = pdf.pages[page_index].obj
             before += len(_annots(page))
-            _remove_annots(page, lambda a, b=page_boxes: _touches(a.get("/Rect"), b))
+            _remove_annots(page, lambda annotation, boxes_here=boxes_on_page:
+                           _touches(annotation.get("/Rect"), boxes_here))
             after += len(_annots(page))
         if before == after:
             return data
-        buf = io.BytesIO()
-        pdf.save(buf)
-    return buf.getvalue()
+        buffer = io.BytesIO()
+        pdf.save(buffer)
+    return buffer.getvalue()
 
 
 def _apply_marks(data: bytes) -> tuple[bytes, int]:
-    """Redaction marks never applied: what is under each goes, by the
+    """Redaction marks never applied: what is under each is removed, by the
     redactor, and its area is painted. -> (the file, how many marks)."""
     boxes: dict[int, list] = {}
     fills: dict[int, list] = {}
     marks = 0
     with pikepdf.open(io.BytesIO(data)) as pdf:
-        for i, page in enumerate(pdf.pages):
-            found = [a for a in _annots(page.obj) if _subtype(a) == "/Redact"]
+        for page_index, page in enumerate(pdf.pages):
+            found = [annotation for annotation in _annots(page.obj) if _subtype(annotation) == "/Redact"]
             if not found:
                 continue
             marks += len(found)
             for mark in found:
                 for box in _quads(mark):
-                    boxes.setdefault(i, []).append(box)
-                    fills.setdefault(i, []).append((box, _fill(mark)))
+                    boxes.setdefault(page_index, []).append(box)
+                    fills.setdefault(page_index, []).append((box, _fill(mark)))
             # links and comments over a mark go with what is under it
-            _remove_annots(page.obj, lambda a, b=boxes[i]: _subtype(a) == "/Redact" or (
-                _subtype(a) != "/Popup" and _touches(a.get("/Rect"), b)))
+            _remove_annots(page.obj, lambda annotation, boxes_here=boxes[page_index]:
+                           _subtype(annotation) == "/Redact"
+                           or (_subtype(annotation) != "/Popup" and _touches(annotation.get("/Rect"), boxes_here)))
         if not marks:
             return data, 0
-        buf = io.BytesIO()
-        pdf.save(buf)
-    out, results = redact_pages(buf.getvalue(), boxes)
+        buffer = io.BytesIO()
+        pdf.save(buffer)
+    out, results = redact_pages(buffer.getvalue(), boxes)
     with pikepdf.open(io.BytesIO(out)) as pdf:
-        for i, result in results.items():
+        for page_index, result in results.items():
             if result.flattened:
                 continue                  # the picture has its boxes black already
             paint = b"".join(b"q %s %g %g %g %g re f Q\n" % (fill, x0, y0, x1 - x0, y1 - y0)
-                             for (x0, y0, x1, y1), fill in fills[i])
-            page = pdf.pages[i]
+                             for (x0, y0, x1, y1), fill in fills[page_index])
+            page = pdf.pages[page_index]
             page.contents_add(pdf.make_stream(b"q\n"), prepend=True)
             page.contents_add(pdf.make_stream(b"Q\n" + paint))
-        buf = io.BytesIO()
-        pdf.save(buf)
-    return buf.getvalue(), marks
+        buffer = io.BytesIO()
+        pdf.save(buffer)
+    return buffer.getvalue(), marks
 
 
 def _drawable(value: str, font) -> bool:
@@ -618,19 +649,20 @@ def _drawable(value: str, font) -> bool:
     return True
 
 
-def _field_font(widget, form):
+def _field_font(widget, acroform):
     """The font a text field's /DA names, from the form's /DR."""
-    da = None
+    default_appearance = None
     node, depth = widget, 0
-    while isinstance(node, Dictionary) and da is None and depth < MAX_DEPTH:
-        da = node.get("/DA")
+    while isinstance(node, Dictionary) and default_appearance is None and depth < MAX_DEPTH:
+        default_appearance = node.get("/DA")
         node, depth = node.get("/Parent"), depth + 1
-    da = str(da if da is not None else form.get("/DA", ""))
-    m = re.search(r"/([^\s/]+)\s+[\d.]+\s+Tf", da)
-    return _get(form, f"DR/Font/{m.group(1)}") if m else None
+    default_appearance = str(default_appearance if default_appearance is not None else acroform.get("/DA", ""))
+    match = re.search(r"/([^\s/]+)\s+[\d.]+\s+Tf", default_appearance)
+    return _get(acroform, f"DR/Font/{match.group(1)}") if match else None
 
 
 def _field_value(widget):
+    """A field's /V, from its parents when it has none of its own."""
     node, depth = widget, 0
     while isinstance(node, Dictionary) and depth < MAX_DEPTH:
         if "/V" in node:
@@ -639,182 +671,205 @@ def _field_value(widget):
     return None
 
 
-def _flatten(pdf: pikepdf.Pdf) -> int:
+def _draw_annotations(pdf: pikepdf.Pdf) -> int:
     """Comments and form fields drawn into their pages; what cannot be
     drawn is removed. -> how many were removed undrawn (popups aside)."""
-    form = pdf.Root.get("/AcroForm")
-    redraw = isinstance(form, Dictionary) and bool(form.get("/NeedAppearances", False))
+    acroform = pdf.Root.get("/AcroForm")
+    redraw = isinstance(acroform, Dictionary) and bool(acroform.get("/NeedAppearances", False))
     undrawn = 0
     for page in pdf.pages:
-        def wrong(a) -> bool:
-            if _subtype(a) not in ("/Link", "/Popup") and int(a.get("/F", 0)) & UNSEEN:
+        def wrong(annotation) -> bool:
+            if _subtype(annotation) not in ("/Link", "/Popup") and int(annotation.get("/F", 0)) & UNSEEN:
                 return True                 # never shown on screen: not drawn now either
-            if _subtype(a) != "/Widget" or _field_type(a) not in ("/Tx", "/Ch"):
+            if _subtype(annotation) != "/Widget" or _field_type(annotation) not in ("/Tx", "/Ch"):
                 return False
             if not redraw:
                 return False                # its own drawing stays, or nothing, below
-            value = _field_value(a)
+            value = _field_value(annotation)
             text = str(value) if isinstance(value, pikepdf.String) else ""
-            return not _drawable(text, _field_font(a, form))
+            return not _drawable(text, _field_font(annotation, acroform))
         before = len(_annots(page.obj))
         _remove_annots(page.obj, wrong)
         undrawn += before - len(_annots(page.obj))
     if redraw:
         for page in pdf.pages:
-            for a in _annots(page.obj):
+            for annotation in _annots(page.obj):
                 # qpdf adds its drawing to an old one it does not recognise: the value would be there twice
-                if _subtype(a) == "/Widget" and _field_type(a) in ("/Tx", "/Ch"):
-                    _drop(a, "/AP")
+                if _subtype(annotation) == "/Widget" and _field_type(annotation) in ("/Tx", "/Ch"):
+                    _drop(annotation, "/AP")
         pdf.generate_appearance_streams()
     # what shows on screen only: a Hidden, Invisible or NoView one is removed
     # below, never drawn into the page
     pdf.flatten_annotations("screen")
     for page in pdf.pages:
-        rest = [a for a in _annots(page.obj) if _subtype(a) != "/Link"]
-        undrawn += sum(1 for a in rest if _subtype(a) != "/Popup")
-        _remove_annots(page.obj, lambda a: _subtype(a) != "/Link")
+        rest = [annotation for annotation in _annots(page.obj) if _subtype(annotation) != "/Link"]
+        undrawn += sum(1 for annotation in rest if _subtype(annotation) != "/Popup")
+        _remove_annots(page.obj, lambda annotation: _subtype(annotation) != "/Link")
     return undrawn
 
 
 def clean_bytes(data: bytes, *, signature_objects: bool = False) -> tuple[bytes, dict]:
-    """What a PDF keeps off its pages taken out, before the pages are read,
+    """What a PDF keeps off its pages removed, before the pages are read,
     on a file's bytes. Returns the cleaned file (`data` itself when nothing
-    was taken out) and the counts, with `removed` (the kinds removed
-    outright) and `signature_objects` (counted with the signatures)."""
+    was removed) and the counts, with `removed` (the kinds removed
+    outright) and `signature_objects` (counted with the signatures).
+
+    The order of the stages matters: each one counts what it removes while
+    the file still says what belongs to what."""
     counts: Counter = Counter()
     removed: set[str] = set()
+
+    # 1. Redaction marks never applied: applied now, by the redactor.
     data, marks = _apply_marks(data)
     if marks:
         counts["redaction_marks"] += marks
+
     with pikepdf.open(io.BytesIO(data)) as pdf:
-        cat = pdf.Root
-        flatten = False
-        # every attached file, the ones only /AF lists too: counted now,
-        # while a file-attachment comment still says which are its own
+        catalog = pdf.Root
+        any_to_draw = False       # is there a comment or form field to draw into its page?
+
+        # 2. Annotations, page by page: attachments, replies and code are
+        # removed; comments and form fields are counted, to be drawn in 4.
+        # Every attached file, the ones only /AF lists too, is counted first,
+        # while a file-attachment comment still says which are its own.
         counts["attachments"] += _attached(pdf)
         for page in pdf.pages:
-            obj = page.obj
+            page_obj = page.obj
             if signature_objects:
-                def signature(a) -> bool:
-                    return _subtype(a) in ("/Ink", "/Stamp") or (_subtype(a) == "/Widget" and _field_type(a) == "/Sig")
-                n = sum(1 for a in _annots(obj) if signature(a))
-                _remove_annots(obj, signature)
-                counts["signature_objects"] += n
-            attached = sum(1 for a in _annots(obj) if _subtype(a) == "/FileAttachment")
-            _remove_annots(obj, lambda a: _subtype(a) == "/FileAttachment")
+                def signature(annotation) -> bool:
+                    return _subtype(annotation) in ("/Ink", "/Stamp") or (
+                        _subtype(annotation) == "/Widget" and _field_type(annotation) == "/Sig")
+                count = sum(1 for annotation in _annots(page_obj) if signature(annotation))
+                _remove_annots(page_obj, signature)
+                counts["signature_objects"] += count
+            attached = sum(1 for annotation in _annots(page_obj) if _subtype(annotation) == "/FileAttachment")
+            _remove_annots(page_obj, lambda annotation: _subtype(annotation) == "/FileAttachment")
             counts["attachments"] += attached
-            comments = [a for a in _annots(obj) if _subtype(a) not in NOT_COMMENTS]
-            fields = [a for a in _annots(obj) if _subtype(a) == "/Widget"]
+            comments = [annotation for annotation in _annots(page_obj) if _subtype(annotation) not in NOT_COMMENTS]
+            fields = [annotation for annotation in _annots(page_obj) if _subtype(annotation) == "/Widget"]
             counts["comments"] += len(comments)
             counts["form_fields"] += len(fields)
-            flatten = flatten or bool(comments or fields)
-            # replies go, and what runs code from a comment or a field
-            _remove_annots(obj, lambda a: "/IRT" in a)
-            for a in _annots(obj):
-                _drop(a, "/AA")
-                action = a.get("/A")
+            any_to_draw = any_to_draw or bool(comments or fields)
+            # replies are removed, and what runs code from a comment or a field
+            _remove_annots(page_obj, lambda annotation: "/IRT" in annotation)
+            for annotation in _annots(page_obj):
+                _drop(annotation, "/AA")
+                action = annotation.get("/A")
                 if isinstance(action, Dictionary) and action.get("/S") == Name.JavaScript:
-                    del a["/A"]
-            if _drop(obj, "/Thumb"):
+                    del annotation["/A"]
+            if _drop(page_obj, "/Thumb"):
                 removed.add("thumbnails")
-        files = _get(cat, "Names/EmbeddedFiles")
-        counts["attachments"] += len(_tree_entries(files, "/Names"))
-        if files is not None:
-            del cat.Names["/EmbeddedFiles"]
+
+        # 3. The catalog's lists: attached files, signatures, bookmarks, JavaScript.
+        embedded_files = _get(catalog, "Names/EmbeddedFiles")
+        counts["attachments"] += len(_tree_entries(embedded_files, "/Names"))
+        if embedded_files is not None:
+            del catalog.Names["/EmbeddedFiles"]
         if _signatures(pdf):
             removed.add("signature_data")
         counts["bookmarks"] += len(_outline_items(pdf))
-        _drop(cat, "/Outlines")
-        if cat.get("/PageMode") == Name.UseOutlines:
-            cat.PageMode = Name.UseNone
-        if _get(cat, "Names/JavaScript") is not None:
+        _drop(catalog, "/Outlines")
+        if catalog.get("/PageMode") == Name.UseOutlines:
+            catalog.PageMode = Name.UseNone
+        if _get(catalog, "Names/JavaScript") is not None:
             removed.add("javascript")
-            del cat.Names["/JavaScript"]
-        if flatten:
-            undrawn = _flatten(pdf)
+            del catalog.Names["/JavaScript"]
+
+        # 4. Comments and form fields are drawn into their pages; the form is removed.
+        if any_to_draw:
+            undrawn = _draw_annotations(pdf)
             if undrawn:
                 counts["not_drawn"] += undrawn
-        if _drop(cat, "/AcroForm"):
+        if _drop(catalog, "/AcroForm"):
             removed.add("form_data")
+
+        # 5. Outside links, and the page and catalog entries removed by name.
         for page in pdf.pages:
-            outside = sum(1 for a in _annots(page.obj) if _subtype(a) == "/Link" and _link_internal(a) is False)
-            _remove_annots(page.obj, lambda a: _subtype(a) == "/Link" and _link_internal(a) is False)
+            outside = sum(1 for annotation in _annots(page.obj) if _is_outside_link(annotation))
+            _remove_annots(page.obj, _is_outside_link)
             counts["links"] += outside
             for key, kind in PAGE_KEYS.items():
                 if _drop(page.obj, f"/{key}") and kind:
                     removed.add(kind)
         for key, kind in CATALOG_KEYS.items():
-            if _drop(cat, f"/{key}") and kind:
+            if _drop(catalog, f"/{key}") and kind:
                 removed.add(kind)
-        if _outside_action(cat, "/OpenAction"):
-            del cat["/OpenAction"]
+        if _outside_action(catalog, "/OpenAction"):
+            del catalog["/OpenAction"]
             removed.add("actions")
+
+        # 6. Named destinations become plain ones; then the catalog and the
+        # pages keep only what is on the keep-lists.
         named = _resolve_dests(pdf)
         if named:
             counts["named_destinations"] += named
         _keep_only(pdf, removed)
-        for label in _tree_entries(cat.get("/PageLabels"), "/Nums"):
+
+        # 7. Page labels lose their text, and layers their names.
+        for label in _tree_entries(catalog.get("/PageLabels"), "/Nums"):
             if isinstance(label, Dictionary) and str(label.get("/P", "")):
                 counts["page_labels"] += 1
                 del label["/P"]
                 if "/S" not in label:
                     label.S = Name.D
-        for i, ocg in enumerate(_ocgs(pdf), 1):
-            if str(ocg.get("/Name", "")) != f"Layer {i}":
-                ocg.Name = pikepdf.String(f"Layer {i}")
+        for number, ocg in enumerate(_ocgs(pdf), 1):
+            if str(ocg.get("/Name", "")) != f"Layer {number}":
+                ocg.Name = pikepdf.String(f"Layer {number}")
                 counts["layers"] += 1
             _drop(ocg, "/Usage")
-        default = _get(cat, "OCProperties/D")
+        default = _get(catalog, "OCProperties/D")
         if isinstance(default, Dictionary):
             _drop(default, "/Name")
             _drop(default, "/Creator")
-        out = {k: v for k, v in counts.items() if v}
+
+        out = {key: value for key, value in counts.items() if value}
         if removed:
             out["removed"] = sorted(removed)
         if not (changed(out) or out.get("signature_objects") or marks):
             return data, out
-        buf = io.BytesIO()
-        pdf.save(buf, deterministic_id=True)
-        return buf.getvalue(), out
+        buffer = io.BytesIO()
+        pdf.save(buffer, deterministic_id=True)
+        return buffer.getvalue(), out
 
 
 # ---- the writer: once the pages are redacted -------------------------------------------------
 
 def _strip_tagged_text(pdf: pikepdf.Pdf) -> int:
-    n = 0
+    """Remove the copies of text that tagged content keeps; -> how many."""
+    count = 0
     for stream in _content_streams(pdf):
         data = stream.read_bytes()
         if b"BDC" not in data or not TAGGED_KEYS.search(data):
             continue
-        new, k = TAGGED_TEXT.subn(b"", data)
-        if k:
-            stream.write(new)
-            n += k
+        stripped, found = TAGGED_TEXT.subn(b"", data)
+        if found:
+            stream.write(stripped)
+            count += found
     for obj in pdf.objects:
         if isinstance(obj, Dictionary):
             for key in ("/ActualText", "/Alt", "/E"):
                 if isinstance(obj.get(key), pikepdf.String):
                     del obj[key]
-                    n += 1
-    return n
+                    count += 1
+    return count
 
 
-def _picture_code(pdf: pikepdf.Pdf, obj) -> tuple[object, bytes]:
-    """A picture's own format (DCTDecode, JPXDecode or None) and its bytes in
+def _image_format(pdf: pikepdf.Pdf, obj) -> tuple[object, bytes]:
+    """An image's own format (DCTDecode, JPXDecode or None) and its bytes in
     it: other filters may be wrapped round a JPEG."""
     filters = obj.get("/Filter")
     chain = list(filters) if isinstance(filters, Array) else [filters] if filters is not None else []
     if not chain or chain[-1] not in (Name.DCTDecode, Name.DCT, Name.JPXDecode):
         return None, b""
-    raw = obj.read_raw_bytes()
+    image_bytes = obj.read_raw_bytes()
     if len(chain) > 1:
-        outer = pdf.make_stream(raw)
+        outer = pdf.make_stream(image_bytes)
         outer["/Filter"] = Array(chain[:-1])
         parms = obj.get("/DecodeParms")
         if isinstance(parms, Array):
             outer["/DecodeParms"] = Array(list(parms)[:-1])
-        raw = outer.read_bytes()
-    return Name.JPXDecode if chain[-1] == Name.JPXDecode else Name.DCTDecode, raw
+        image_bytes = outer.read_bytes()
+    return Name.JPXDecode if chain[-1] == Name.JPXDecode else Name.DCTDecode, image_bytes
 
 
 # how a JPEG inside a page's instructions may be wrapped, and how to wrap it again
@@ -842,24 +897,24 @@ def _drawing_streams(pdf: pikepdf.Pdf) -> list[Stream]:
     return list(found.values())
 
 
-def _strip_inline_pictures(pdf: pikepdf.Pdf, stats: dict) -> None:
+def _strip_inline_images(pdf: pikepdf.Pdf, image_counts: dict) -> None:
     """The same for JPEGs written into the drawing instructions themselves.
-    Only the picture's own bytes change, filled up with zeros to the length
+    Only the image's own bytes change, filled up with zeros to the length
     they had, since the instructions may state it."""
     for stream in _drawing_streams(pdf):
         data = stream.read_bytes()
         if b"DCT" not in data:
             continue
-        new = data
-        for step in pikepdf.parse_content_stream(stream):
-            if not isinstance(step, pikepdf.ContentStreamInlineImage):
+        stripped = data
+        for instruction in pikepdf.parse_content_stream(stream):
+            if not isinstance(instruction, pikepdf.ContentStreamInlineImage):
                 continue
-            picture = step.iimage
-            chain = [str(f) for f in picture.filters]
+            inline_image = instruction.iimage
+            chain = [str(f) for f in inline_image.filters]
             if not chain or chain[-1] not in ("/DCT", "/DCTDecode"):
                 continue
-            stats["pictures"] += 1
-            raw = picture._data._inline_image_raw_bytes()
+            image_counts["images"] += 1
+            raw = inline_image._data._inline_image_raw_bytes()
             end = raw[-1:] if raw[-1:].isspace() else b""         # the space before EI
             raw = raw[:len(raw) - len(end)]
             try:
@@ -874,46 +929,46 @@ def _strip_inline_pictures(pdf: pikepdf.Pdf, stats: dict) -> None:
                 clean = clean.ljust(len(jpeg), b"\0")
                 for name in reversed(chain[:-1]):
                     clean = _REWRAP[name](clean)
-                if raw not in new:
+                if raw not in stripped:
                     raise ValueError("picture not found in its instructions")
             except (ValueError, KeyError, pikepdf.PdfError):
-                stats["unreadable"] += 1
+                image_counts["unreadable"] += 1
                 continue
-            new = new.replace(raw, clean)
-            stats["stripped"] += 1
-            stats["gps"] += found.gps
-        if new != data:
-            stream.write(new)
+            stripped = stripped.replace(raw, clean)
+            image_counts["stripped"] += 1
+            image_counts["gps"] += found.gps
+        if stripped != data:
+            stream.write(stripped)
 
 
-def _strip_pictures(pdf: pikepdf.Pdf) -> dict:
-    """Metadata out of every picture in a PDF (`image_meta`): each
-    picture's XMP stream, a JPEG's own metadata segments and a JPEG 2000's
+def _strip_images(pdf: pikepdf.Pdf) -> dict:
+    """Metadata removed from every image in a PDF (`image_meta`): each
+    image's XMP stream, a JPEG's own metadata segments and a JPEG 2000's
     boxes and comments, losslessly. One that can't be read well enough for
     that is counted `unreadable`: its metadata, if any, is still there."""
-    stats = {"pictures": 0, "stripped": 0, "gps": 0, "unreadable": 0}
+    image_counts = {"images": 0, "stripped": 0, "gps": 0, "unreadable": 0}
     for obj in list(pdf.objects):
         if not isinstance(obj, Stream) or obj.get("/Subtype") != Name.Image:
             continue
-        stats["pictures"] += 1
+        image_counts["images"] += 1
         changed = _drop(obj, "/Metadata")
         try:
-            kind, raw = _picture_code(pdf, obj)
-            clean, found = ((raw, None) if kind is None else
-                            strip_jp2(raw) if kind == Name.JPXDecode else strip_jpeg_or_repair(raw))
+            image_format, raw = _image_format(pdf, obj)
+            clean, found = ((raw, None) if image_format is None else
+                            strip_jp2(raw) if image_format == Name.JPXDecode else strip_jpeg_or_repair(raw))
         except (ValueError, pikepdf.PdfError):
-            stats["unreadable"] += 1
-            kind, raw, clean, found = None, b"", b"", None
+            image_counts["unreadable"] += 1
+            image_format, raw, clean, found = None, b"", b"", None
         if clean != raw:
             parms = obj.get("/DecodeParms")
             last = parms[-1] if isinstance(parms, Array) and len(parms) else parms
-            obj.write(clean, filter=kind, decode_parms=last if isinstance(last, Dictionary) else None)
+            obj.write(clean, filter=image_format, decode_parms=last if isinstance(last, Dictionary) else None)
             changed = True
             if found is not None and found.gps:
-                stats["gps"] += 1
-        stats["stripped"] += changed
-    _strip_inline_pictures(pdf, stats)
-    return stats
+                image_counts["gps"] += 1
+        image_counts["stripped"] += changed
+    _strip_inline_images(pdf, image_counts)
+    return image_counts
 
 
 def _clear_xmp(pdf: pikepdf.Pdf) -> None:
@@ -926,12 +981,12 @@ def _clear_xmp(pdf: pikepdf.Pdf) -> None:
 
 
 def finish_bytes(data: bytes) -> tuple[bytes, dict, dict]:
-    """Once the pages are redacted: picture metadata out, the tagged-text
-    copies out, the XMP, the document properties and the file's ID gone. The
+    """Once the pages are redacted: image metadata removed, the tagged-text
+    copies removed, the XMP, the document properties and the file's ID removed. The
     ID is made anew from the content: the original's would link the two files.
-    -> (the file, the counts, the picture counts)."""
+    -> (the file, the counts, the image counts)."""
     with pikepdf.open(io.BytesIO(data)) as pdf:
-        pictures = _strip_pictures(pdf)
+        image_counts = _strip_images(pdf)
         out: dict = {}
         tagged = _strip_tagged_text(pdf)
         if tagged:
@@ -941,6 +996,6 @@ def finish_bytes(data: bytes) -> tuple[bytes, dict, dict]:
             del pdf.trailer["/Info"]
         if "/ID" in pdf.trailer:
             del pdf.trailer["/ID"]
-        buf = io.BytesIO()
-        pdf.save(buf, deterministic_id=True)
-        return buf.getvalue(), out, pictures
+        buffer = io.BytesIO()
+        pdf.save(buffer, deterministic_id=True)
+        return buffer.getvalue(), out, image_counts

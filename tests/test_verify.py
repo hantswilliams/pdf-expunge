@@ -193,14 +193,14 @@ def test_d_a_character_only_pdfium_stops_reading():
     """pdfminer, whose font code the redactor shares, is not the only reader
     asked whether a character outside the boxes is still there."""
     from types import SimpleNamespace as G
-    lay = {"glyphs": [G(cid=1, origin=(100, 700)), G(cid=2, origin=(110, 700)), G(cid=3, origin=(120, 700))],
-           "goes": [False, True, False]}
-    pm0 = [((100, 700, 105, 710), 1), ((110, 700, 115, 710), 2), ((120, 700, 125, 710), 3)]
-    pm1 = [pm0[0], pm0[2]]
-    pd0 = {"origins": [(100, 700), (110, 700), (120, 700)], "inked": [(100, 700), (110, 700), (120, 700)]}
+    expected = {"glyphs": [G(cid=1, origin=(100, 700)), G(cid=2, origin=(110, 700)), G(cid=3, origin=(120, 700))],
+           "removed": [False, True, False]}
+    miner_before = [((100, 700, 105, 710), 1), ((110, 700, 115, 710), 2), ((120, 700, 125, 710), 3)]
+    miner_after = [miner_before[0], miner_before[2]]
+    pdfium_before = {"origins": [(100, 700), (110, 700), (120, 700)], "inked": [(100, 700), (110, 700), (120, 700)]}
     whole = {"origins": [(100, 700), (120, 700)]}
-    assert verify._outside(0, [], lay, pm0, pm1, pd0, whole) == []
-    assert verify._outside(0, [], lay, pm0, pm1, pd0, {"origins": [(100, 700)]}) == [
+    assert verify._outside(0, [], expected, miner_before, miner_after, pdfium_before, whole) == []
+    assert verify._outside(0, [], expected, miner_before, miner_after, pdfium_before, {"origins": [(100, 700)]}) == [
         "(d) PDFium no longer reads 1 character(s) outside the boxes"]
 
 
@@ -297,9 +297,9 @@ def test_a_flattened_page_keeps_nothing_of_what_it_held():
 
 def test_the_round_flattens_only_what_it_must_and_says_why():
     data = pdf_of(HELLO, b"BT /F1 10 Tf 100 700 Td 5 Tr (Hello World) Tj ET", HELLO)
-    out, pages = redact_pages(data, {0: [WORLD], 1: [WORLD]}, gone={0: ["World"], 1: ["World"]})
-    assert (pages[0].flattened, pages[0].failed, pages[0].removal.glyphs) == (False, [], 5)
-    assert pages[1].flattened and pages[1].failed == ["not removed: text used as a clipping shape"]
+    out, pages = redact_pages(data, {0: [WORLD], 1: [WORLD]}, words={0: ["World"], 1: ["World"]})
+    assert (pages[0].flattened, pages[0].reasons, pages[0].removal.glyphs) == (False, [], 5)
+    assert pages[1].flattened and pages[1].reasons == ["not removed: text used as a clipping shape"]
     assert 2 not in pages
     assert [text(out, i) for i in range(3)] == ["Hello", "", "Hello World"]
 
@@ -307,13 +307,13 @@ def test_the_round_flattens_only_what_it_must_and_says_why():
 def test_the_round_flattens_a_page_a_check_fails(monkeypatch):
     real = verify.check_pages
 
-    def strict(before, after, boxes, gone=None, **kw):
-        out = real(before, after, boxes, gone, **kw)
+    def strict(before, after, boxes, words=None, **kw):
+        out = real(before, after, boxes, words, **kw)
         out[0].append("(b) made to fail")
         return out
     monkeypatch.setattr("pdf_expunge.flatten.check_pages", strict)
     out, pages = redact_pages(pdf_of(HELLO), {0: [WORLD]})
-    assert pages[0].flattened and pages[0].failed == ["(b) made to fail"] and pages[0].removal.glyphs == 5
+    assert pages[0].flattened and pages[0].reasons == ["(b) made to fail"] and pages[0].removal.glyphs == 5
     assert text(out) == ""
 
 

@@ -37,7 +37,7 @@ def sized(size, *, crop=None, rotate=0, inherited=True, start=(0, 0)) -> bytes:
 def keeps_its_text(data: bytes, size, start=(0, 0)) -> None:
     x, y = start[0] + 140, start[1] + size[1] - 100
     out, pages = redact_pages(data, {0: [(x - 1, y - 3, x + 40, y + 11)]})
-    assert pages[0].failed == [] and not pages[0].flattened
+    assert pages[0].reasons == [] and not pages[0].flattened
     with pdfplumber.open(io.BytesIO(out)) as pdf:
         text = "".join(c["text"] for c in pdf.pages[0].chars)
     assert text == "Hello"

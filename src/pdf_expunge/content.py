@@ -76,7 +76,7 @@ class Glyph:
     descent up one font size (a Type3 glyph's: see `blank` below). `advance` is what the code moved the line on
     by, in thousandths of the font size, character and word spacing
     included: the TJ number that stands in for it is `-advance`."""
-    op: int                  # index of the instruction in its stream
+    instruction_index: int   # index of the instruction in its stream
     item: int                # index of the string in a TJ array (0 for Tj ' ")
     start: int               # the code's bytes within that string
     end: int
@@ -111,7 +111,7 @@ class Glyph:
 @dataclass(slots=True)
 class Use:
     """A form or an image drawn by an instruction."""
-    op: int
+    instruction_index: int
     name: str | None         # resource name; None for an inline image
     obj: object              # the pikepdf stream (or the inline image)
     ctm: Matrix              # form: its own space to the page; image: unit square to the page
@@ -140,7 +140,7 @@ class Content:
     forms: list[Use] = field(default_factory=list)
     images: list[Use] = field(default_factory=list)
     # images a tiling pattern draws where a path is painted with it: listed,
-    # never rewritten (`op` is the painting instruction, `ctm` as an image's)
+    # never rewritten (`instruction_index` is the painting instruction's, `ctm` as an image's)
     pattern_images: list[Use] = field(default_factory=list)
     paths: list[Drawn] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)    # why a box here cannot be honoured
@@ -151,17 +151,17 @@ class Content:
 
     def all_glyphs(self):
         """Every glyph in drawing order, forms entered where they are drawn."""
-        forms, done = sorted(self.forms, key=lambda u: u.op), 0
-        for g in self.glyphs:
-            while done < len(forms) and forms[done].op < g.op:
+        forms, done = sorted(self.forms, key=lambda form: form.instruction_index), 0
+        for glyph in self.glyphs:
+            while done < len(forms) and forms[done].instruction_index < glyph.instruction_index:
                 yield from forms[done].content.all_glyphs()
                 done += 1
-            yield g
+            yield glyph
         for use in forms[done:]:
             yield from use.content.all_glyphs()
 
     def all_unsupported(self) -> list[str]:
-        return self.unsupported + [w for u in self.forms for w in u.content.all_unsupported()]
+        return self.unsupported + [reason for form in self.forms for reason in form.content.all_unsupported()]
 
 
 @dataclass(slots=True)
@@ -181,29 +181,29 @@ def _type3_ink(font: pikepdf.Object) -> Type3Ink | None:
     glyph names, or a procedure that holds anything but paths (an image,
     text, a form, a shading, a pattern, a graphics state)."""
     try:
-        fm = _matrix(font.get("/FontMatrix"))
-        if len(fm) != 6 or fm[1] or fm[2] or not fm[0] or not fm[3]:
+        font_matrix = _matrix(font.get("/FontMatrix"))
+        if len(font_matrix) != 6 or font_matrix[1] or font_matrix[2] or not font_matrix[0] or not font_matrix[3]:
             return None
-        enc = font.get("/Encoding")
-        if not isinstance(enc, pikepdf.Dictionary) or enc.get("/BaseEncoding") is not None:
+        encoding = font.get("/Encoding")
+        if not isinstance(encoding, pikepdf.Dictionary) or encoding.get("/BaseEncoding") is not None:
             return None
         names, code = {}, 0
-        for it in enc.get("/Differences") or ():
-            if isinstance(it, pikepdf.Name):
-                names[code] = str(it)
+        for item in encoding.get("/Differences") or ():
+            if isinstance(item, pikepdf.Name):
+                names[code] = str(item)
                 code += 1
             else:
-                code = int(it)
-        procs = font.get("/CharProcs")
+                code = int(item)
+        procedures = font.get("/CharProcs")
         boxes: dict[int, tuple[float, float, float, float] | None] = {}
         for code, name in names.items():
-            proc = procs.get(name) if procs is not None else None
-            ink = _painted(proc) if proc is not None else None
+            procedure = procedures.get(name) if procedures is not None else None
+            ink = _painted(procedure) if procedure is not None else None
             if ink is None:
                 boxes[code] = None
                 continue
-            xs = sorted((ink[0] * fm[0] + fm[4], ink[2] * fm[0] + fm[4]))
-            ys = sorted((ink[1] * fm[3] + fm[5], ink[3] * fm[3] + fm[5]))
+            xs = sorted((ink[0] * font_matrix[0] + font_matrix[4], ink[2] * font_matrix[0] + font_matrix[4]))
+            ys = sorted((ink[1] * font_matrix[3] + font_matrix[5], ink[3] * font_matrix[3] + font_matrix[5]))
             boxes[code] = (xs[0], ys[0], xs[1], ys[1])
         inked = [b for b in boxes.values() if b is not None]
         return Type3Ink(boxes, min((b[1] for b in inked), default=0.0), max((b[3] for b in inked), default=0.0))
@@ -221,40 +221,40 @@ def _painted(proc) -> tuple[float, float, float, float] | None:
     """The box around every path a glyph procedure paints, in glyph space,
     half the line width more for a stroke; None when it paints nothing.
     Raises `_NotPlain` for a procedure that holds more than paths."""
-    m, lw = IDENTITY, 1.0
+    matrix, line_width = IDENTITY, 1.0
     stack: list[tuple[Matrix, float]] = []
-    pts: list[tuple[float, float]] = []
+    points: list[tuple[float, float]] = []
     out: list[float] = []
-    for ins in pikepdf.parse_content_stream(proc):
-        op = str(ins.operator)
-        if op not in TYPE3_PLAIN or isinstance(ins, pikepdf.ContentStreamInlineImage):
-            raise _NotPlain(op)
-        a = ins.operands
-        if op in ("scn", "SCN") and a and isinstance(a[-1], pikepdf.Name):
+    for instruction in pikepdf.parse_content_stream(proc):
+        operator = str(instruction.operator)
+        if operator not in TYPE3_PLAIN or isinstance(instruction, pikepdf.ContentStreamInlineImage):
+            raise _NotPlain(operator)
+        operands = instruction.operands
+        if operator in ("scn", "SCN") and operands and isinstance(operands[-1], pikepdf.Name):
             raise _NotPlain("pattern")
-        if op == "q":
-            stack.append((m, lw))
-        elif op == "Q":
+        if operator == "q":
+            stack.append((matrix, line_width))
+        elif operator == "Q":
             if stack:
-                m, lw = stack.pop()
-        elif op == "cm":
-            m = mult(_matrix(a), m)
-        elif op == "w":
-            lw = abs(_num(a[0]))
-        elif op in PATH_BUILD:
-            v = [_num(x) for x in a]
-            if op == "re":
-                x, y, w, h = v
-                v = [x, y, x + w, y, x + w, y + h, x, y + h]
-            pts += [apply(m, v[i], v[i + 1]) for i in range(0, len(v) - 1, 2)]
-        elif op in PATH_PAINT:
-            if op != "n" and pts:
-                grow = lw / 2.0 * _stretch(m) if op in PATH_STROKES else 0.0
-                xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+                matrix, line_width = stack.pop()
+        elif operator == "cm":
+            matrix = mult(_matrix(operands), matrix)
+        elif operator == "w":
+            line_width = abs(_num(operands[0]))
+        elif operator in PATH_BUILD:
+            numbers = [_num(x) for x in operands]
+            if operator == "re":
+                x, y, w, h = numbers
+                numbers = [x, y, x + w, y, x + w, y + h, x, y + h]
+            points += [apply(matrix, numbers[i], numbers[i + 1]) for i in range(0, len(numbers) - 1, 2)]
+        elif operator in PATH_PAINT:
+            if operator != "n" and points:
+                grow = line_width / 2.0 * _stretch(matrix) if operator in PATH_STROKES else 0.0
+                xs, ys = [p[0] for p in points], [p[1] for p in points]
                 box = (min(xs) - grow, min(ys) - grow, max(xs) + grow, max(ys) + grow)
                 out = list(box) if not out else [min(out[0], box[0]), min(out[1], box[1]),
                                                  max(out[2], box[2]), max(out[3], box[3])]
-            pts = []
+            points = []
     return tuple(out) if out else None       # type: ignore[return-value]
 
 
@@ -325,21 +325,31 @@ class _State:
     ctm: Matrix
     font: PDFFont | None = None
     font_why: str | None = "no font set"
-    size: float = 0.0
-    tc: float = 0.0          # character spacing
-    tw: float = 0.0          # word spacing
-    th: float = 1.0          # horizontal scaling, 1 = 100
-    tl: float = 0.0          # leading
+    font_size: float = 0.0
+    char_spacing: float = 0.0        # Tc
+    word_spacing: float = 0.0        # Tw
+    horizontal_scale: float = 1.0    # Tz, 1 = 100
+    leading: float = 0.0             # TL
     rise: float = 0.0
     render: int = 0
-    lw: float = 1.0          # line width
+    line_width: float = 1.0
     ink: Type3Ink | None = None      # the font's, when it is a Type3 font that can be measured
     fill: object = None      # the tiling pattern set as the fill colour, if one is
     stroke: object = None    # and as the stroke colour
 
     def copy(self) -> _State:
-        return _State(self.ctm, self.font, self.font_why, self.size, self.tc, self.tw, self.th, self.tl,
-                      self.rise, self.render, self.lw, self.ink, self.fill, self.stroke)
+        return _State(self.ctm, self.font, self.font_why, self.font_size, self.char_spacing, self.word_spacing,
+                      self.horizontal_scale, self.leading, self.rise, self.render, self.line_width, self.ink,
+                      self.fill, self.stroke)
+
+
+@dataclass
+class _Path:
+    """The path being built, from its first instruction to the one that paints it."""
+    start: int                                   # index of its first instruction
+    points: list[tuple[float, float]] = field(default_factory=list)     # on the page
+    clip: bool = False                           # also sets the clip (W, W*)
+    clean: bool = True                           # nothing but path instructions so far
 
 
 def page_resources(page: pikepdf.Page) -> pikepdf.Object | None:
@@ -358,9 +368,12 @@ def page_resources(page: pikepdf.Page) -> pikepdf.Object | None:
 def visible_box(page: pikepdf.Page) -> tuple[float, float, float, float]:
     """The part of the page that is shown, in PDF user space: the CropBox cut
     down to the MediaBox, each the page's own or inherited from the page tree."""
-    mb, cb = [float(v) for v in page.mediabox], [float(v) for v in page.cropbox]
-    return (max(min(cb[0], cb[2]), min(mb[0], mb[2])), max(min(cb[1], cb[3]), min(mb[1], mb[3])),
-            min(max(cb[0], cb[2]), max(mb[0], mb[2])), min(max(cb[1], cb[3]), max(mb[1], mb[3])))
+    def sorted_box(box) -> tuple[float, float, float, float]:
+        x0, y0, x1, y1 = (float(v) for v in box)
+        return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+
+    media, crop = sorted_box(page.mediabox), sorted_box(page.cropbox)
+    return (max(crop[0], media[0]), max(crop[1], media[1]), min(crop[2], media[2]), min(crop[3], media[3]))
 
 
 def layout(page: pikepdf.Page, fonts: Fonts) -> Content:
@@ -370,219 +383,246 @@ def layout(page: pikepdf.Page, fonts: Fonts) -> Content:
 
 
 def _walk(instructions: list, resources, ctm: Matrix, fonts: Fonts, depth: int, chain: frozenset) -> Content:
+    """One content stream read from first instruction to last: where each
+    glyph, form, image and path lands on the page. `ctm`: the stream's own
+    space to the page. `depth` and `chain`: how deep in forms this stream is,
+    and the forms it is inside, so a form that draws itself is not followed."""
     out = Content(instructions, resources=resources)
-    st = _State(ctm)
-    stack: list[_State] = []
-    marks: list[tuple[int, bool, bool]] = []
-    tm = tlm = IDENTITY
-    doubt = False            # see Glyph.unsure; cleared wherever the line is placed afresh
-    runs = 0                 # see Glyph.run
-    path: list | None = None     # the path being built: [start, points, clip, clean]
+    state = _State(ctm)
+    state_stack: list[_State] = []                   # the states q saved
+    tag_stack: list[tuple[int, bool, bool]] = []     # marked content still open: see Content.tagged
+    # The two text matrices of the PDF specification (9.4.2). `text_matrix`
+    # is where the next glyph is drawn: every glyph shown moves it along the
+    # line. `text_line_matrix` is where the current line started: only the
+    # operators that start a line (Td, TD, Tm, T*, ' and ") change it, and
+    # they set `text_matrix` back to it. The two are equal at the start of a
+    # line and differ once a glyph is shown.
+    text_matrix = text_line_matrix = IDENTITY
+    # True from a code the font gives no width until the line is placed
+    # afresh: readers disagree on where the glyphs after such a code are
+    # (see Glyph.unsure).
+    doubt = False
+    runs = 0                 # how many such doubtful runs have started (see Glyph.run)
+    path: _Path | None = None
     tiles: dict = {}             # a tiling pattern's images, read once: see _pattern_images
     if _pattern_with_text(resources):
         out.unsupported.append("text or a picture inside a pattern")
 
-    def res(kind: str, name):
+    def resource(kind: str, name):
         try:
             return resources[kind][name]
         except Exception:
             return None
 
+    def tiling_pattern(operands):
+        """The tiling pattern a colour operator names, if it names one."""
+        if operands and isinstance(operands[-1], pikepdf.Name):
+            return _tiling(resource("/Pattern", operands[-1]))
+        return None
+
     def set_font(obj, size) -> None:
-        st.size = _num(size)
-        st.font = fonts.get(obj) if obj is not None else None
-        st.font_why = why_unsupported(st.font)
-        st.ink = None
-        if st.font_why == "Type3 font":
-            st.ink = fonts.type3(obj)
-            if st.ink is not None:
-                st.font_why = None
+        state.font_size = _num(size)
+        state.font = fonts.get(obj) if obj is not None else None
+        state.font_why = why_unsupported(state.font)
+        state.ink = None
+        if state.font_why == "Type3 font":
+            state.ink = fonts.type3(obj)
+            if state.ink is not None:
+                state.font_why = None
 
     def next_line(tx: float, ty: float) -> None:
-        nonlocal tm, tlm, doubt
-        tlm = mult((1.0, 0.0, 0.0, 1.0, tx, ty), tlm)
-        tm = tlm
+        nonlocal text_matrix, text_line_matrix, doubt
+        text_line_matrix = mult((1.0, 0.0, 0.0, 1.0, tx, ty), text_line_matrix)
+        text_matrix = text_line_matrix
         doubt = False
 
-    def show(op_index: int, items) -> None:
+    def show(instruction_index: int, items) -> None:
         """Lay out a TJ array: strings and numbers."""
-        nonlocal tm, doubt, runs
-        if st.font_why:
-            if any(isinstance(it, (pikepdf.String, bytes)) and len(bytes(it)) for it in items):
-                out.unsupported.append(st.font_why)
+        nonlocal text_matrix, doubt, runs
+        if state.font_why:
+            if any(isinstance(item, (pikepdf.String, bytes)) and len(bytes(item)) for item in items):
+                out.unsupported.append(state.font_why)
             return
-        font, fs, th, ink = st.font, st.size, st.th, st.ink
-        if not fs:
+        font, font_size, horizontal_scale, ink = state.font, state.font_size, state.horizontal_scale, state.ink
+        if not font_size:
             out.unsupported.append("font size zero")
             return
-        n = code_width(font)
-        descent = font.get_descent() * fs + st.rise
-        for i, it in enumerate(items):
-            if not isinstance(it, (pikepdf.String, bytes)):
-                tm = mult((1.0, 0.0, 0.0, 1.0, -_num(it) / 1000.0 * fs * th, 0.0), tm)
+        code_length = code_width(font)
+        descent = font.get_descent() * font_size + state.rise
+        for item_index, item in enumerate(items):
+            if not isinstance(item, (pikepdf.String, bytes)):
+                shift = -_num(item) / 1000.0 * font_size * horizontal_scale
+                text_matrix = mult((1.0, 0.0, 0.0, 1.0, shift, 0.0), text_matrix)
                 continue
-            data = bytes(it)
-            for pos in range(0, len(data) - n + 1, n):
-                cid = data[pos] if n == 1 else int.from_bytes(data[pos:pos + n], "big")
-                w = font.char_width(cid)               # in units of the font size
-                trm = mult(tm, st.ctm)
-                width = w * fs * th
-                quad = (apply(trm, 0.0, descent), apply(trm, width, descent),
-                        apply(trm, width, descent + fs), apply(trm, 0.0, descent + fs))
-                space = st.tw if (n == 1 and cid == 32) else 0.0
-                if w == 0 and not doubt:
+            data = bytes(item)
+            for pos in range(0, len(data) - code_length + 1, code_length):
+                cid = data[pos] if code_length == 1 else int.from_bytes(data[pos:pos + code_length], "big")
+                glyph_width = font.char_width(cid)               # in units of the font size
+                trm = mult(text_matrix, state.ctm)       # text space to the page
+                cell_width = glyph_width * font_size * horizontal_scale
+                quad = (apply(trm, 0.0, descent), apply(trm, cell_width, descent),
+                        apply(trm, cell_width, descent + font_size), apply(trm, 0.0, descent + font_size))
+                space = state.word_spacing if (code_length == 1 and cid == 32) else 0.0
+                if glyph_width == 0 and not doubt:
                     runs += 1
-                more = {}
+                type3_fields = {}
                 if ink is not None:
                     xs, ys = [p[0] for p in quad], [p[1] for p in quad]
-                    more["plumber"] = (min(xs), min(ys), max(xs), max(ys))
+                    type3_fields["plumber"] = (min(xs), min(ys), max(xs), max(ys))
 
                     def at(u: float, v: float, trm=trm) -> tuple[float, float]:
-                        return apply(trm, u * fs * th, v * fs + st.rise)
-                    more["line"] = (at(0.0, ink.low), at(w, ink.low), at(w, ink.high), at(0.0, ink.high))
+                        return apply(trm, u * font_size * horizontal_scale, v * font_size + state.rise)
+                    type3_fields["line"] = (at(0.0, ink.low), at(glyph_width, ink.low),
+                                            at(glyph_width, ink.high), at(0.0, ink.high))
                     box = ink.boxes.get(cid)
-                    more["blank"] = box is None
-                    quad = more["line"] if box is None else (at(box[0], box[1]), at(box[2], box[1]),
-                                                             at(box[2], box[3]), at(box[0], box[3]))
-                out.glyphs.append(Glyph(op_index, i, pos, pos + n, cid, quad, apply(trm, 0.0, st.rise),
-                                        w * 1000.0 + 1000.0 * (st.tc + space) / fs, st.render, font, doubt,
-                                        runs if doubt or w == 0 else 0, **more))
-                doubt = doubt or w == 0
-                tm = mult((1.0, 0.0, 0.0, 1.0, (w * fs + st.tc + space) * th, 0.0), tm)
+                    type3_fields["blank"] = box is None
+                    quad = type3_fields["line"] if box is None else (at(box[0], box[1]), at(box[2], box[1]),
+                                                                     at(box[2], box[3]), at(box[0], box[3]))
+                advance = glyph_width * 1000.0 + 1000.0 * (state.char_spacing + space) / font_size
+                out.glyphs.append(Glyph(instruction_index, item_index, pos, pos + code_length, cid, quad,
+                                        apply(trm, 0.0, state.rise), advance, state.render, font, doubt,
+                                        runs if doubt or glyph_width == 0 else 0, **type3_fields))
+                doubt = doubt or glyph_width == 0
+                shift = (glyph_width * font_size + state.char_spacing + space) * horizontal_scale
+                text_matrix = mult((1.0, 0.0, 0.0, 1.0, shift, 0.0), text_matrix)
 
-    for k, ins in enumerate(instructions):
-        op = str(ins.operator)
-        a = ins.operands if not isinstance(ins, pikepdf.ContentStreamInlineImage) else ()
-        if op in PATH_BUILD:
+    for index, instruction in enumerate(instructions):
+        operator = str(instruction.operator)
+        operands = instruction.operands if not isinstance(instruction, pikepdf.ContentStreamInlineImage) else ()
+        if operator in PATH_BUILD:
             if path is None:
-                path = [k, [], False, True]
+                path = _Path(index)
             try:
-                v = [_num(x) for x in a]
-                if op == "re":
-                    x, y, w, h = v
-                    v = [x, y, x + w, y, x + w, y + h, x, y + h]
-                if len(v) % 2:
-                    raise ValueError(op)
-                path[1] += [apply(st.ctm, v[i], v[i + 1]) for i in range(0, len(v), 2)]
+                numbers = [_num(x) for x in operands]
+                if operator == "re":
+                    x, y, w, h = numbers
+                    numbers = [x, y, x + w, y, x + w, y + h, x, y + h]
+                if len(numbers) % 2:
+                    raise ValueError(operator)
+                path.points += [apply(state.ctm, numbers[i], numbers[i + 1]) for i in range(0, len(numbers), 2)]
             except (TypeError, ValueError):
-                path[3] = False
+                path.clean = False
             continue
-        if op in ("W", "W*"):
+        if operator in ("W", "W*"):
             if path is not None:
-                path[2] = True
+                path.clip = True
             continue
-        if op in PATH_PAINT:
-            if path is not None and path[1]:
-                xs, ys = [p[0] for p in path[1]], [p[1] for p in path[1]]
-                grow = st.lw / 2.0 * _stretch(st.ctm) if op in PATH_STROKES else 0.0
-                out.paths.append(Drawn(path[0], k, (min(xs) - grow, min(ys) - grow, max(xs) + grow, max(ys) + grow),
-                                       op, path[2], path[3]))
-                for pattern in ((st.fill,) if op in PATH_FILLS else ()) + ((st.stroke,) if op in PATH_STROKES else ()):
+        if operator in PATH_PAINT:
+            if path is not None and path.points:
+                xs, ys = [p[0] for p in path.points], [p[1] for p in path.points]
+                grow = state.line_width / 2.0 * _stretch(state.ctm) if operator in PATH_STROKES else 0.0
+                bbox = (min(xs) - grow, min(ys) - grow, max(xs) + grow, max(ys) + grow)
+                out.paths.append(Drawn(path.start, index, bbox, operator, path.clip, path.clean))
+                patterns = (((state.fill,) if operator in PATH_FILLS else ())
+                            + ((state.stroke,) if operator in PATH_STROKES else ()))
+                for pattern in patterns:
                     if pattern is not None:
-                        out.pattern_images += _pattern_images(pattern, resources, ctm, path[1], k, fonts, depth,
-                                                              chain, tiles)
+                        out.pattern_images += _pattern_images(pattern, resources, ctm, path.points, index, fonts,
+                                                              depth, chain, tiles)
             path = None
             continue
         if path is not None:
-            path[3] = False          # something else inside a path: not ours to judge
+            path.clean = False          # something else inside a path: not ours to judge
         try:
-            if op == "q":
-                stack.append(st.copy())
-            elif op == "Q":
-                if stack:
-                    st = stack.pop()
-            elif op == "cm":
-                st.ctm = mult(_matrix(a), st.ctm)
-            elif op == "BT":
-                tm = tlm = IDENTITY
+            if operator == "q":
+                state_stack.append(state.copy())
+            elif operator == "Q":
+                if state_stack:
+                    state = state_stack.pop()
+            elif operator == "cm":
+                state.ctm = mult(_matrix(operands), state.ctm)
+            elif operator == "BT":
+                text_matrix = text_line_matrix = IDENTITY
                 doubt = False
-            elif op == "Tf":
-                set_font(res("/Font", a[0]), a[1])
-            elif op == "w":
-                st.lw = abs(_num(a[0]))
-            elif op in ("scn", "sc"):
-                st.fill = _tiling(res("/Pattern", a[-1])) if a and isinstance(a[-1], pikepdf.Name) else None
-            elif op in ("SCN", "SC"):
-                st.stroke = _tiling(res("/Pattern", a[-1])) if a and isinstance(a[-1], pikepdf.Name) else None
-            elif op in ("g", "rg", "k", "cs"):
-                st.fill = None
-            elif op in ("G", "RG", "K", "CS"):
-                st.stroke = None
-            elif op == "gs":
-                gs = res("/ExtGState", a[0])
-                if gs is not None and gs.get("/Font") is not None:
-                    set_font(gs["/Font"][0], gs["/Font"][1])
-                if gs is not None and gs.get("/LW") is not None:
-                    st.lw = abs(_num(gs["/LW"]))
-                if gs is not None and _draws_text_or_picture(gs.get("/SMask")) and SOFT_MASK not in out.unsupported:
+            elif operator == "Tf":
+                set_font(resource("/Font", operands[0]), operands[1])
+            elif operator == "w":
+                state.line_width = abs(_num(operands[0]))
+            elif operator in ("scn", "sc"):
+                state.fill = tiling_pattern(operands)
+            elif operator in ("SCN", "SC"):
+                state.stroke = tiling_pattern(operands)
+            elif operator in ("g", "rg", "k", "cs"):
+                state.fill = None
+            elif operator in ("G", "RG", "K", "CS"):
+                state.stroke = None
+            elif operator == "gs":
+                ext_gstate = resource("/ExtGState", operands[0])
+                if ext_gstate is not None and ext_gstate.get("/Font") is not None:
+                    set_font(ext_gstate["/Font"][0], ext_gstate["/Font"][1])
+                if ext_gstate is not None and ext_gstate.get("/LW") is not None:
+                    state.line_width = abs(_num(ext_gstate["/LW"]))
+                if (ext_gstate is not None and _draws_text_or_image(ext_gstate.get("/SMask"))
+                        and SOFT_MASK not in out.unsupported):
                     out.unsupported.append(SOFT_MASK)
-            elif op == "Tc":
-                st.tc = _num(a[0])
-            elif op == "Tw":
-                st.tw = _num(a[0])
-            elif op == "Tz":
-                st.th = _num(a[0]) / 100.0
-            elif op == "TL":
-                st.tl = _num(a[0])
-            elif op == "Ts":
-                st.rise = _num(a[0])
-            elif op == "Tr":
-                st.render = int(_num(a[0]))
-            elif op == "Td":
-                next_line(_num(a[0]), _num(a[1]))
-            elif op == "TD":
-                st.tl = -_num(a[1])
-                next_line(_num(a[0]), _num(a[1]))
-            elif op == "Tm":
-                tm = tlm = _matrix(a)
+            elif operator == "Tc":
+                state.char_spacing = _num(operands[0])
+            elif operator == "Tw":
+                state.word_spacing = _num(operands[0])
+            elif operator == "Tz":
+                state.horizontal_scale = _num(operands[0]) / 100.0
+            elif operator == "TL":
+                state.leading = _num(operands[0])
+            elif operator == "Ts":
+                state.rise = _num(operands[0])
+            elif operator == "Tr":
+                state.render = int(_num(operands[0]))
+            elif operator == "Td":
+                next_line(_num(operands[0]), _num(operands[1]))
+            elif operator == "TD":
+                state.leading = -_num(operands[1])
+                next_line(_num(operands[0]), _num(operands[1]))
+            elif operator == "Tm":
+                text_matrix = text_line_matrix = _matrix(operands)
                 doubt = False
-            elif op == "T*":
-                next_line(0.0, -st.tl)
-            elif op == "Tj":
-                show(k, [a[0]])
-            elif op == "TJ":
-                show(k, list(a[0]))
-            elif op == "'":
-                next_line(0.0, -st.tl)
-                show(k, [a[0]])
-            elif op == '"':
-                st.tw, st.tc = _num(a[0]), _num(a[1])
-                next_line(0.0, -st.tl)
-                show(k, [a[2]])
-            elif op == "Do":
-                x = res("/XObject", a[0])
-                if x is None:
+            elif operator == "T*":
+                next_line(0.0, -state.leading)
+            elif operator == "Tj":
+                show(index, [operands[0]])
+            elif operator == "TJ":
+                show(index, list(operands[0]))
+            elif operator == "'":
+                next_line(0.0, -state.leading)
+                show(index, [operands[0]])
+            elif operator == '"':
+                state.word_spacing, state.char_spacing = _num(operands[0]), _num(operands[1])
+                next_line(0.0, -state.leading)
+                show(index, [operands[2]])
+            elif operator == "Do":
+                xobject = resource("/XObject", operands[0])
+                if xobject is None:
                     continue
-                sub = str(x.get("/Subtype"))
-                if sub == "/Image":
-                    out.images.append(Use(k, str(a[0]), x, st.ctm))
-                elif sub == "/Form":
-                    use = Use(k, str(a[0]), x, mult(_matrix(x.get("/Matrix")), st.ctm))
-                    key = x.objgen
+                subtype = str(xobject.get("/Subtype"))
+                if subtype == "/Image":
+                    out.images.append(Use(index, str(operands[0]), xobject, state.ctm))
+                elif subtype == "/Form":
+                    use = Use(index, str(operands[0]), xobject, mult(_matrix(xobject.get("/Matrix")), state.ctm))
+                    key = xobject.objgen
                     if depth >= MAX_FORM_DEPTH or key in chain:
                         use.content = Content([], unsupported=["form nested too deep or inside itself"])
                     else:
-                        inner = x.get("/Resources")
-                        use.content = _walk(pikepdf.parse_content_stream(x), inner if inner is not None else resources,
+                        inner = xobject.get("/Resources")
+                        use.content = _walk(pikepdf.parse_content_stream(xobject),
+                                            inner if inner is not None else resources,
                                             use.ctm, fonts, depth + 1, chain | {key})
                     out.forms.append(use)
-            elif op == "INLINE IMAGE":
-                out.images.append(Use(k, None, ins, st.ctm))
-            elif op == "BMC":
-                marks.append((k, False, True))
-            elif op == "BDC":
-                props, inline = a[1], True
+            elif operator == "INLINE IMAGE":
+                out.images.append(Use(index, None, instruction, state.ctm))
+            elif operator == "BMC":
+                tag_stack.append((index, False, True))
+            elif operator == "BDC":
+                props, inline = operands[1], True
                 if isinstance(props, pikepdf.Name):
-                    props, inline = res("/Properties", props), False
+                    props, inline = resource("/Properties", props), False
                 copies = props is not None and any(key in props for key in TEXT_COPIES)
-                marks.append((k, copies, inline))
-            elif op == "EMC" and marks:
-                start, copies, inline = marks.pop()
+                tag_stack.append((index, copies, inline))
+            elif operator == "EMC" and tag_stack:
+                start, copies, inline = tag_stack.pop()
                 if copies:
-                    out.tagged.append((start, k, inline))
+                    out.tagged.append((start, index, inline))
         except (IndexError, TypeError, ValueError, KeyError) as e:
-            out.unsupported.append(f"instruction {op!r} not as expected ({type(e).__name__})")
-    for start, copies, inline in marks:          # never closed: to the end of the stream
+            out.unsupported.append(f"instruction {operator!r} not as expected ({type(e).__name__})")
+    for start, copies, inline in tag_stack:          # never closed: to the end of the stream
         if copies:
             out.tagged.append((start, len(instructions), inline))
     return out
@@ -601,7 +641,7 @@ def _inverse(m: Matrix) -> Matrix | None:
     return (d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det)
 
 
-def _pattern_images(pattern, resources, base: Matrix, points: list, op: int, fonts: Fonts, depth: int,
+def _pattern_images(pattern, resources, base: Matrix, points: list, instruction_index: int, fonts: Fonts, depth: int,
                     chain: frozenset, tiles: dict) -> list[Use]:
     """The images a tiling pattern draws where a path painted with it lies,
     once for each painting. A path no wider and no taller than the pattern's
@@ -618,34 +658,35 @@ def _pattern_images(pattern, resources, base: Matrix, points: list, op: int, fon
                                 IDENTITY, fonts, depth + 1, chain | {key})
                 todo = [content]
                 while todo:
-                    c = todo.pop()
-                    found += c.images
-                    todo += [u.content for u in c.forms]
+                    inner_content = todo.pop()
+                    found += inner_content.images
+                    todo += [form.content for form in inner_content.forms]
             except Exception:
                 found = []
         tiles[key] = found
     if not tiles[key]:
         return []
     try:
-        m = mult(_matrix(pattern.get("/Matrix")), base)
+        pattern_matrix = mult(_matrix(pattern.get("/Matrix")), base)
         xstep, ystep = abs(_num(pattern.get("/XStep"))), abs(_num(pattern.get("/YStep")))
     except (TypeError, ValueError):
         return []
-    cells = [(0, 0)]
-    back = _inverse(m)
+    tile_positions = [(0, 0)]
+    back = _inverse(pattern_matrix)
     if back is not None and xstep and ystep:
         inside = [apply(back, x, y) for x, y in points]
         x0, x1 = min(p[0] for p in inside), max(p[0] for p in inside)
         y0, y1 = min(p[1] for p in inside), max(p[1] for p in inside)
         eps = 1e-6
         if x1 - x0 <= xstep + eps and y1 - y0 <= ystep + eps:
-            cells = [(i, j)
+            tile_positions = [(i, j)
                      for i in range(math.floor((x0 + eps) / xstep), max(math.ceil((x1 - eps) / xstep),
                                                                          math.floor((x0 + eps) / xstep) + 1))
                      for j in range(math.floor((y0 + eps) / ystep), max(math.ceil((y1 - eps) / ystep),
                                                                          math.floor((y0 + eps) / ystep) + 1))]
-    return [Use(op, use.name, use.obj, mult(mult(use.ctm, (1.0, 0.0, 0.0, 1.0, i * xstep, j * ystep)), m))
-            for i, j in cells for use in tiles[key]]
+    return [Use(instruction_index, use.name, use.obj,
+                mult(mult(use.ctm, (1.0, 0.0, 0.0, 1.0, i * xstep, j * ystep)), pattern_matrix))
+            for i, j in tile_positions for use in tiles[key]]
 
 
 def _stretch(m: Matrix) -> float:
@@ -655,8 +696,8 @@ def _stretch(m: Matrix) -> float:
     return ((t + max(t * t - 4.0 * det * det, 0.0) ** 0.5) / 2.0) ** 0.5
 
 
-def _draws_text_or_picture(mask) -> bool:
-    """A soft mask of the graphics state whose form draws text, an image or
+def _draws_text_or_image(mask) -> bool:
+    """True for a soft mask of the graphics state whose form draws text, an image or
     another form: it shows on the page as a shape, and this walk does not
     enter it."""
     try:
@@ -668,7 +709,7 @@ def _draws_text_or_picture(mask) -> bool:
 
 
 def _pattern_with_text(resources) -> bool:
-    """A tiling pattern in these resources that draws text or a picture: it
+    """A tiling pattern in these resources that draws text or an image: it
     paints where it is used as a colour, which this walk does not follow."""
     try:
         patterns = resources.get("/Pattern") if resources is not None else None

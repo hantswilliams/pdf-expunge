@@ -1,10 +1,14 @@
 """Pages the redactor cannot vouch for become a picture of the original.
 
-A page `pdf_expunge.remove.remove` refuses, or one that fails a check of
-`pdf_expunge.verify`, is drawn by PDFium from the file as it came in, never
-from the half-changed page, with every box painted solid black over the
-picture, and the page then holds that picture and nothing else: the page as
-displayed (CropBox, /Rotate applied), at RASTERIZE_DPI, written without loss.
+If a page can't be edited or fails verification, PDFium renders the page
+from the original input to this step. We paint the boxes black and replace
+the page with that image. The page loses its searchable text.
+
+In detail: the page is one that `pdf_expunge.remove.remove` refuses, or one
+that fails a check of `pdf_expunge.verify`. It is drawn from the file as it
+came in, never from the half-changed page, as displayed (CropBox, /Rotate
+applied), at RASTERIZE_DPI, and written without loss. Afterwards the page
+holds that picture and nothing else.
 
 `redact_pages` is the whole round: remove, save, check, flatten what must
 be, save again. Nothing is drawn over the boxes of the pages that kept
@@ -31,9 +35,9 @@ from .verify import check_pages
 RASTERIZE_DPI = 150
 MAX_PIXELS = 50_000_000    # of one page's picture (A0 at 150 dpi is 35 million): a larger page is drawn coarser
 COVER_PAD = 0.5            # points: a cover reaches this far outside its box, so no edge shows
-# What a flattened page keeps of its dictionary. The rest went with its
+# What a flattened page keeps of its dictionary. The rest is removed with its
 # content: annotations, actions, thumbnail, private data, structure, beads.
-PAGE_KEYS = ("/Type", "/Parent")
+PICTURE_PAGE_KEEP = ("/Type", "/Parent")
 PLACE_TOL = 0.5            # points: how far the caller's whole page may be from the page's visible box
 MISPLACED = "the boxes are not where the page is"
 NOT_PARSED = "drawing instructions that cannot be read"
@@ -42,103 +46,119 @@ NOT_PARSED = "drawing instructions that cannot be read"
 @dataclass
 class PageResult:
     """What became of one page with a box."""
-    removal: Removal
-    pictures: Removal | None = None                    # what the boxes for pictures alone took out
-    failed: list[str] = field(default_factory=list)   # why it was flattened: what remove refused, or the checks
-    flattened: bool = False
+    removal: Removal                                   # what the boxes removed
+    image_removal: Removal | None = None               # what the boxes for images alone removed
+    reasons: list[str] = field(default_factory=list)   # why it was flattened: what remove refused, or the checks
+    flattened: bool = False                            # the page is now a picture
 
 
-def redact_pages(original: bytes, boxes: dict[int, list[Box]], *, gone: dict[int, Iterable[str]] | None = None,
+def redact_pages(original: bytes, boxes: dict[int, list[Box]], *, words: dict[int, Iterable[str]] | None = None,
                  text: bool = True, images: str = PIXELS, drawings: bool = True, share: float = UNDER,
                  dpi: int = RASTERIZE_DPI,
-                 pictures: dict[int, list[Box]] | None = None,
-                 page_boxes: dict[int, Box] | None = None) -> tuple[bytes, dict[int, PageResult]]:
-    """Take what is under `boxes` (0-based page -> PDF user space) out of the
+                 image_boxes: dict[int, list[Box]] | None = None,
+                 whole_pages: dict[int, Box] | None = None) -> tuple[bytes, dict[int, PageResult]]:
+    """Remove what is under `boxes` (0-based page -> PDF user space) from the
     file `original`, check every page with a box, and flatten from `original`
-    each page that was refused or failed a check. `gone`: per page, the
-    values check (a) must not find. `pictures`: per page, boxes under which
-    only the images go, each whole, before `boxes` are seen to. Returns the
-    file as saved and what became of each page with a box. A flattened page
-    has every box of both kinds black.
+    each page that was refused or failed a check. `words`: per page, the
+    words check (a) must not find. `image_boxes`: per page, boxes under which
+    only the images are removed, each whole, before `boxes` are seen to.
+    Returns the file as saved and what became of each page with a box. A
+    flattened page has every box of both kinds black.
 
-    `page_boxes`: per page, the whole page as the caller's conversion to user
-    space places it. Where that is not the page's visible box (`visible_box`)
-    to PLACE_TOL, the caller's boxes are not where it means them either: the
-    page is burned whole, a black picture with nothing on it, since no box
-    placed on it can be trusted, in the picture either."""
-    pictures = {i: list(b) for i, b in (pictures or {}).items() if b}
-    boxes = {i: list(b) for i, b in boxes.items() if b}
+    `whole_pages`: per page, the whole page as the caller's conversion to
+    user space places it. Where that is not the page's visible box
+    (`visible_box`) to PLACE_TOL, the caller's boxes are not where it means
+    them either: the page is burned whole, a black picture with nothing on
+    it, since no box placed on it can be trusted, in the picture either."""
+    image_boxes = {page_index: list(given) for page_index, given in (image_boxes or {}).items() if given}
+    boxes = {page_index: list(given) for page_index, given in boxes.items() if given}
     pdf = pikepdf.open(io.BytesIO(original))
     try:
         fonts = Fonts(original)
-        results = {}
-        misplaced = {i for i, box in (page_boxes or {}).items()
-                     if max(abs(a - b) for a, b in zip(box, visible_box(pdf.pages[i]))) > PLACE_TOL}
-        # each page's layout as `remove` reads it from `original`, for the
-        # checks, which read the same page of the same bytes
-        layouts = {}
-        for i in sorted(set(boxes) | set(pictures)):
-            if i in misplaced:
-                results[i] = PageResult(Removal(cannot=[MISPLACED]))
+        results: dict[int, PageResult] = {}
+        misplaced = {page_index for page_index, whole_page in (whole_pages or {}).items()
+                     if max(abs(a - b) for a, b in zip(whole_page, visible_box(pdf.pages[page_index]))) > PLACE_TOL}
+
+        # 1. Remove, page by page. `contents` keeps each page's content as
+        # `remove` read it from `original`, for the checks, which read the
+        # same page of the same bytes.
+        contents: dict = {}
+        for page_index in sorted(set(boxes) | set(image_boxes)):
+            if page_index in misplaced:
+                results[page_index] = PageResult(Removal(cannot=[MISPLACED]))
                 continue
             try:
-                content = layout(pdf.pages[i], fonts)
+                page = pdf.pages[page_index]
+                content = layout(page, fonts)
             except Exception:       # damaged: PDFium may still draw it
-                results[i] = PageResult(Removal(cannot=[NOT_PARSED]))
+                results[page_index] = PageResult(Removal(cannot=[NOT_PARSED]))
                 continue
-            first = (remove(pdf, pdf.pages[i], pictures[i], fonts, text=False, images=WHOLE, drawings=False,
-                            content=content)
-                     if i in pictures else None)
-            if i in boxes and first is None:
-                layouts[i] = content
-            # a page whose pictures would not go is left for the fallback: it is half changed
-            rest = (remove(pdf, pdf.pages[i], boxes[i], fonts, text=text, images=images, drawings=drawings,
-                           share=share, content=layouts.get(i)) if i in boxes and not (first and first.cannot)
-                    else Removal())
-            results[i] = PageResult(rest, first)
+            image_removal = None
+            if page_index in image_boxes:
+                image_removal = remove(pdf, page, image_boxes[page_index], fonts, text=False, images=WHOLE,
+                                       drawings=False, content=content)
+            removal = Removal()
+            if page_index in boxes:
+                if image_removal is None:
+                    contents[page_index] = content       # nothing has changed the page since it was read
+                # a page whose images could not be removed is left for the fallback: it is half changed
+                if image_removal is None or not image_removal.cannot:
+                    removal = remove(pdf, page, boxes[page_index], fonts, text=text, images=images,
+                                     drawings=drawings, share=share, content=contents.get(page_index))
+            results[page_index] = PageResult(removal, image_removal)
         after = _save(pdf)
-        refused = {i: r.removal.cannot + (r.pictures.cannot if r.pictures else []) for i, r in results.items()}
-        checked = [i for i in results if not refused[i]]
-        for i, failures in check_pages(
-                original, after, {i: boxes.get(i, []) for i in checked}, gone, share=share,
-                pictures={i: pictures[i] for i in checked if i in pictures},
-                cleared={i: results[i].pictures.images_were for i in checked if results[i].pictures},
-                layouts=layouts).items():
-            results[i].failed = failures
-        for i, r in results.items():
-            if refused[i]:
-                r.failed = [f"not removed: {why}" for why in sorted(set(refused[i]))]
-        bad = [i for i, r in results.items() if r.failed]
-        for i in bad:
-            flatten(
-                pdf, i, original,
-                [visible_box(pdf.pages[i])] if i in misplaced else boxes.get(i, []) + pictures.get(i, []),
-                dpi=dpi)
-            results[i].flattened = True
-        return (_save(pdf) if bad else after), results
+
+        # 2. Check the pages that `remove` did not refuse.
+        refused = {page_index: result.removal.cannot + (result.image_removal.cannot if result.image_removal else [])
+                   for page_index, result in results.items()}
+        checked = [page_index for page_index in results if not refused[page_index]]
+        reasons_by_page = check_pages(
+            original, after, {page_index: boxes.get(page_index, []) for page_index in checked}, words, share=share,
+            image_boxes={page_index: image_boxes[page_index] for page_index in checked if page_index in image_boxes},
+            image_places={page_index: results[page_index].image_removal.images_were
+                          for page_index in checked if results[page_index].image_removal},
+            contents=contents)
+        for page_index, reasons in reasons_by_page.items():
+            results[page_index].reasons = reasons
+        for page_index, result in results.items():
+            if refused[page_index]:
+                result.reasons = [f"not removed: {reason}" for reason in sorted(set(refused[page_index]))]
+
+        # 3. Flatten every page that was refused or failed a check.
+        to_flatten = [page_index for page_index, result in results.items() if result.reasons]
+        for page_index in to_flatten:
+            if page_index in misplaced:
+                black = [visible_box(pdf.pages[page_index])]
+            else:
+                black = boxes.get(page_index, []) + image_boxes.get(page_index, [])
+            flatten(pdf, page_index, original, black, dpi=dpi)
+            results[page_index].flattened = True
+        return (_save(pdf) if to_flatten else after), results
     finally:
         pdf.close()
 
 
-def flatten(pdf: pikepdf.Pdf, index: int, original: bytes, boxes: list[Box], *, dpi: int = RASTERIZE_DPI) -> None:
-    """Make page `index` of `pdf` a picture of page `index` of `original` (the
+def flatten(pdf: pikepdf.Pdf, page_index: int, original: bytes, boxes: list[Box], *,
+            dpi: int = RASTERIZE_DPI) -> None:
+    """Make page `page_index` of `pdf` a picture of the same page of `original` (the
     bytes `pdf` was opened from, before anything was changed), the boxes
     black. The page object stays, so what points at the page still does;
     everything it held is replaced. The caller saves `pdf` whole."""
-    px, size = picture(original, index, boxes, dpi=dpi)
-    height, width = px.shape[:2]
-    image = pdf.make_stream(zlib.compress(px.tobytes()), Type=Name.XObject, Subtype=Name.Image, Width=width,
+    pixels, size = picture(original, page_index, boxes, dpi=dpi)
+    height, width = pixels.shape[:2]
+    image = pdf.make_stream(zlib.compress(pixels.tobytes()), Type=Name.XObject, Subtype=Name.Image, Width=width,
                             Height=height, ColorSpace=Name.DeviceRGB, BitsPerComponent=8, Filter=Name.FlateDecode)
-    page = pdf.pages[index].obj
+    page = pdf.pages[page_index].obj
     for key in list(page.keys()):
-        if key not in PAGE_KEYS:
+        if key not in PICTURE_PAGE_KEEP:
             del page[key]
     w, h = size
     page["/MediaBox"] = Array([0, 0, w, h])
     page["/CropBox"] = Array([0, 0, w, h])       # set, so none is inherited from the page tree
     page["/Rotate"] = 0
     page["/Resources"] = Dictionary(XObject=Dictionary(ExpungePage=image))
-    page["/Contents"] = pdf.make_stream(f"q {_n(w)} 0 0 {_n(h)} 0 0 cm /ExpungePage Do Q".encode())
+    draw = f"q {_plain_number(w)} 0 0 {_plain_number(h)} 0 0 cm /ExpungePage Do Q"
+    page["/Contents"] = pdf.make_stream(draw.encode())
 
 
 def _wrapped(pdf: pikepdf.Pdf, page: pikepdf.Page) -> None:
@@ -146,19 +166,19 @@ def _wrapped(pdf: pikepdf.Pdf, page: pikepdf.Page) -> None:
     the default graphics state; and a path the page built and never painted
     ended unpainted first (`0 0 m n`), or the first cover's fill would paint
     it too. A Q with no q before it does nothing in the page as it was, but
-    would close the q put here: such a one is taken out first."""
-    depth, spare, content = 0, set(), pikepdf.parse_content_stream(page)
-    for k, ins in enumerate(content):
-        op = str(ins.operator)
-        if op == "q":
+    would close the q put here: such a one is removed first."""
+    depth, unmatched, instructions = 0, set(), pikepdf.parse_content_stream(page)
+    for index, instruction in enumerate(instructions):
+        operator = str(instruction.operator)
+        if operator == "q":
             depth += 1
-        elif op == "Q" and depth:
+        elif operator == "Q" and depth:
             depth -= 1
-        elif op == "Q":
-            spare.add(k)
-    if spare:
-        page.obj["/Contents"] = pdf.make_stream(
-            pikepdf.unparse_content_stream([ins for k, ins in enumerate(content) if k not in spare]))
+        elif operator == "Q":
+            unmatched.add(index)
+    if unmatched:
+        matched = [instruction for index, instruction in enumerate(instructions) if index not in unmatched]
+        page.obj["/Contents"] = pdf.make_stream(pikepdf.unparse_content_stream(matched))
     page.contents_add(pdf.make_stream(b"q\n"), prepend=True)
     page.contents_add(pdf.make_stream(b"\n0 0 m n\n" + b"Q\n" * (depth + 1)), prepend=False)
 
@@ -170,19 +190,23 @@ def write_covers(pdf: pikepdf.Pdf, page: pikepdf.Page, boxes: list[Box]) -> None
     if not boxes:
         return
     _wrapped(pdf, page)
-    ops = ["q 0 g"] + [f"{_n(x0 - COVER_PAD)} {_n(y0 - COVER_PAD)} {_n(x1 - x0 + 2 * COVER_PAD)} "
-                       f"{_n(y1 - y0 + 2 * COVER_PAD)} re f" for x0, y0, x1, y1 in boxes] + ["Q"]
-    page.contents_add(pdf.make_stream("\n".join(ops).encode()), prepend=False)
+    lines = ["q 0 g"]
+    for x0, y0, x1, y1 in boxes:
+        left, bottom = _plain_number(x0 - COVER_PAD), _plain_number(y0 - COVER_PAD)
+        width, height = _plain_number(x1 - x0 + 2 * COVER_PAD), _plain_number(y1 - y0 + 2 * COVER_PAD)
+        lines.append(f"{left} {bottom} {width} {height} re f")
+    lines.append("Q")
+    page.contents_add(pdf.make_stream("\n".join(lines).encode()), prepend=False)
 
 
-def picture(data: bytes, index: int, boxes: list[Box], *,
+def picture(data: bytes, page_index: int, boxes: list[Box], *,
             dpi: int = RASTERIZE_DPI) -> tuple[np.ndarray, tuple[float, float]]:
-    """Page `index` of `data` as displayed, drawn by PDFium at `dpi`, RGB, each
-    box (user space) painted black over every pixel it touches; and the
+    """Page `page_index` of `data` as displayed, drawn by PDFium at `dpi`, RGB,
+    each box (user space) painted black over every pixel it touches; and the
     page's size as displayed, in points."""
     doc = pdfium.PdfDocument(data)
     try:
-        page = doc[index]
+        page = doc[page_index]
         size = page.get_size()
         scale = dpi / 72.0
         scale *= min(1.0, (MAX_PIXELS / max(1.0, size[0] * size[1] * scale * scale)) ** 0.5)
@@ -191,12 +215,12 @@ def picture(data: bytes, index: int, boxes: list[Box], *,
         raw.FPDFBitmap_FillRect(bitmap.raw, 0, 0, width, height, 0xFFFFFFFF)
         raw.FPDF_RenderPageBitmap(bitmap.raw, page.raw, 0, 0, width, height, 0,
                                   raw.FPDF_ANNOT | raw.FPDF_REVERSE_BYTE_ORDER)
-        px = np.array(bitmap.to_numpy())[:, :, :3].copy()
+        pixels = np.array(bitmap.to_numpy())[:, :, :3].copy()
         for box in boxes:
             x0, y0, x1, y1 = _on_picture(page, width, height, box, COVER_PAD)
-            px[y0:y1, x0:x1] = 0
+            pixels[y0:y1, x0:x1] = 0
         page.close()
-        return px, size
+        return pixels, size
     finally:
         doc.close()
 
@@ -215,11 +239,13 @@ def _on_picture(page, width: int, height: int, box: Box, pad: float) -> tuple[in
     return (max(0, min(xs) - 1), max(0, min(ys) - 1), min(width, max(xs) + 1), min(height, max(ys) + 1))
 
 
-def _n(v: float) -> str:
-    return f"{v:.4f}".rstrip("0").rstrip(".")
+def _plain_number(value: float) -> str:
+    """A number as a content stream holds it: no trailing zeros."""
+    return f"{value:.4f}".rstrip("0").rstrip(".")
 
 
 def _save(pdf: pikepdf.Pdf) -> bytes:
-    buf = io.BytesIO()
-    pdf.save(buf)
-    return buf.getvalue()
+    """The open PDF written whole, as bytes."""
+    buffer = io.BytesIO()
+    pdf.save(buffer)
+    return buffer.getvalue()

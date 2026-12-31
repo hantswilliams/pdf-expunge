@@ -175,16 +175,16 @@ def test_a_lost_type3_glyph_that_draws_ink_fails_check_d_and_a_blank_one_does_no
     data = page()
     box = (112.2, 697, 117.8, 708)
     after = removed(data, [box])
-    lay = verify._layouts(data, [0], {0: [box]}, verify.UNDER)[0]
-    pm0, pm1 = verify.pdfminer_chars(data, [0])[0], verify.pdfminer_chars(after, [0])[0]
-    pd0, pd1 = verify._pdfium(data, [0], {0: [box]})[0], verify._pdfium(after, [0], {0: [box]})[0]
-    assert verify._outside(0, [box], {**lay, "spare": []}, pm0, pm1, pd0, pd1) == []
+    expected = verify._expected(data, [0], {0: [box]}, verify.UNDER)[0]
+    miner_before, miner_after = verify.pdfminer_chars(data, [0])[0], verify.pdfminer_chars(after, [0])[0]
+    pdfium_before, pdfium_after = verify._pdfium(data, [0], {0: [box]})[0], verify._pdfium(after, [0], {0: [box]})[0]
+    assert verify._outside(0, [box], {**expected, "ignored": []}, miner_before, miner_after, pdfium_before, pdfium_after) == []
 
     def without(x: float) -> dict:
-        return {**pd1, "origins": [o for o in pd1["origins"] if abs(o[0] - x) > 0.1]}
-    assert len(without(118)["origins"]) == len(without(121)["origins"]) == len(pd1["origins"]) - 1
-    assert verify._outside(0, [box], {**lay, "spare": []}, pm0, pm1, pd0, without(118)) == []      # the space
-    lost = verify._outside(0, [box], {**lay, "spare": []}, pm0, pm1, pd0, without(121))             # an "a"
+        return {**pdfium_after, "origins": [o for o in pdfium_after["origins"] if abs(o[0] - x) > 0.1]}
+    assert len(without(118)["origins"]) == len(without(121)["origins"]) == len(pdfium_after["origins"]) - 1
+    assert verify._outside(0, [box], {**expected, "ignored": []}, miner_before, miner_after, pdfium_before, without(118)) == []      # the space
+    lost = verify._outside(0, [box], {**expected, "ignored": []}, miner_before, miner_after, pdfium_before, without(121))             # an "a"
     assert lost == ["(d) PDFium no longer reads 1 character(s) outside the boxes"]
 
 
@@ -217,8 +217,8 @@ def test_a_pictures_box_on_a_page_with_type3_text_keeps_the_text():
         res["/Font"]["/F3"] = type3(pdf)
         res["/XObject"] = Dictionary(Im1=IMAGES["RGB"](pdf))
     data = pdf_of(DRAW + b" " + LINE, build=build)
-    r = Round(data, {}, pictures={0: [(60, 70, 120, 120)]}).ok()
-    assert r.pages[0].pictures.images_out == 1 and len(cells(r.data).glyphs) == 6
+    r = Round(data, {}, image_boxes={0: [(60, 70, 120, 120)]}).ok()
+    assert r.pages[0].image_removal.images_out == 1 and len(cells(r.data).glyphs) == 6
     r.absent(NOISE.tobytes())
 
 
