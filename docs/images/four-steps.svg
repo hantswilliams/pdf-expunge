@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" width="880" height="300" role="img"
+     aria-label="Four steps. You mark boxes. The content under them is removed. Two other PDF readers check the page. Black boxes are drawn and hidden data is removed. If a check fails, the page becomes a picture.">
+  <style>
+    text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .t { font-size: 12.5px; font-weight: 600; text-anchor: middle; }
+    .s { font-size: 11px; fill: #656d76; text-anchor: middle; }
+    .n { font-size: 11px; font-weight: 700; fill: #fff; text-anchor: middle; }
+    .chip { font-size: 9.5px; text-anchor: middle; fill: #57606a; }
+    .ok { font-size: 9.5px; text-anchor: middle; fill: #116329; font-weight: 600; }
+    .bar { fill: #d0d7de; } .page { fill: #fff; stroke: #c9d1d9; } .name { fill: #57606a; }
+    .card { fill: #fff; stroke: #d0d7de; }
+    .c2 { animation: c2 12s infinite; } .c3 { animation: c3 12s infinite; } .c4 { animation: c4 12s infinite; }
+    .mark { animation: mark 12s infinite; }
+    .gone { animation: gone 12s infinite; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 9px; }
+    .fade { opacity: 0; animation: fade 12s infinite; }
+    .tick1 { animation: tick1 12s infinite; } .tick2 { animation: tick2 12s infinite; }
+    .box { transform-box: fill-box; transform-origin: left center; animation: box 12s infinite; }
+    .strike { transform-box: fill-box; transform-origin: left center; animation: strike 12s infinite; }
+    .note { animation: note 12s infinite; }
+    @keyframes c2 { 0%, 18% { opacity: .28; } 24%, 95% { opacity: 1; } 100% { opacity: .28; } }
+    @keyframes c3 { 0%, 38% { opacity: .28; } 44%, 95% { opacity: 1; } 100% { opacity: .28; } }
+    @keyframes c4 { 0%, 60% { opacity: .28; } 66%, 95% { opacity: 1; } 100% { opacity: .28; } }
+    @keyframes mark { 0%, 4% { opacity: 0; } 10%, 95% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes gone { 0%, 28% { opacity: 0; } 34%, 95% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes fade { 0%, 26% { opacity: 1; } 34%, 95% { opacity: 0; } 100% { opacity: 1; } }
+    @keyframes tick1 { 0%, 46% { opacity: 0; } 50%, 95% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes tick2 { 0%, 52% { opacity: 0; } 56%, 95% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes box { 0%, 68% { transform: scaleX(0); } 74%, 95% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
+    @keyframes strike { 0%, 76% { transform: scaleX(0); } 82%, 95% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
+    @keyframes note { 0%, 84% { opacity: 0; } 89%, 95% { opacity: 1; } 100% { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+  </style>
+  <defs>
+    <g id="pg">
+      <rect class="page" x="0" y="0" width="80" height="100" rx="2"/>
+      <rect class="bar" x="10" y="12" width="36" height="5"/><rect class="bar" x="10" y="22" width="26" height="5"/>
+      <rect class="bar" x="10" y="50" width="60" height="5"/><rect class="bar" x="10" y="60" width="54" height="5"/>
+      <rect class="bar" x="10" y="70" width="60" height="5"/><rect class="bar" x="10" y="80" width="34" height="5"/>
+    </g>
+  </defs>
+  <rect x="0.5" y="0.5" width="879" height="299" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <g font-size="18" fill="#8c959f" text-anchor="middle">
+    <text x="230" y="128" fill="#8c959f">→</text><text x="440" y="128" fill="#8c959f">→</text><text x="650" y="128" fill="#8c959f">→</text>
+  </g>
+
+  <g transform="translate(30 28)">
+    <rect class="card" width="180" height="200" rx="8"/>
+    <use href="#pg" x="16" y="16"/>
+    <rect class="name" x="26" y="50" width="42" height="6"/>
+    <rect class="mark" x="23" y="46" width="48" height="14" fill="none" stroke="#cf222e" stroke-width="1.5" stroke-dasharray="4 2"/>
+    <g class="mark"><text class="chip" x="138" y="46">page 1</text><text class="chip mono" x="138" y="62">72, 700,</text><text class="chip mono" x="138" y="76">180, 715</text></g>
+    <circle cx="90" cy="140" r="10" fill="#0969da"/><text class="n" x="90" y="144">1</text>
+    <text class="t" x="90" y="168">You mark boxes</text>
+    <text class="s" x="90" y="184">page number and rectangle</text>
+  </g>
+
+  <g class="c2" transform="translate(240 28)">
+    <rect class="card" width="180" height="200" rx="8"/>
+    <use href="#pg" x="16" y="16"/>
+    <rect class="name fade" x="26" y="50" width="42" height="6"/>
+    <rect x="23" y="46" width="48" height="14" fill="none" stroke="#cf222e" stroke-width="1" stroke-dasharray="4 2" opacity=".5"/>
+    <g class="gone"><text class="chip" x="138" y="52">12 characters</text><text class="chip" x="138" y="68">removed</text></g>
+    <circle cx="90" cy="140" r="10" fill="#0969da"/><text class="n" x="90" y="144">2</text>
+    <text class="t" x="90" y="168">Content is removed</text>
+    <text class="s" x="90" y="184">text and images under a box</text>
+  </g>
+
+  <g class="c3" transform="translate(450 28)">
+    <rect class="card" width="180" height="200" rx="8"/>
+    <use href="#pg" x="16" y="16"/>
+    <text class="ok tick1" x="138" y="52">pdfminer ✓</text>
+    <text class="ok tick2" x="138" y="68">PDFium ✓</text>
+    <circle cx="90" cy="140" r="10" fill="#0969da"/><text class="n" x="90" y="144">3</text>
+    <text class="t" x="90" y="168">The page is checked</text>
+    <text class="s" x="90" y="184">by two other PDF readers</text>
+  </g>
+
+  <g class="c4" transform="translate(660 28)">
+    <rect class="card" width="180" height="200" rx="8"/>
+    <use href="#pg" x="16" y="16"/>
+    <rect class="box" x="23" y="46" width="48" height="14" fill="#000"/>
+    <text class="chip" x="138" y="52">bookmarks</text><rect class="strike" x="112" y="48" width="52" height="1.2" fill="#cf222e"/>
+    <text class="chip" x="138" y="68">attachments</text><rect class="strike" x="109" y="64" width="58" height="1.2" fill="#cf222e"/>
+    <circle cx="90" cy="140" r="10" fill="#0969da"/><text class="n" x="90" y="144">4</text>
+    <text class="t" x="90" y="168">Black boxes are drawn</text>
+    <text class="s" x="90" y="184">and hidden data is removed</text>
+  </g>
+
+  <text class="s note" x="440" y="264">If a check fails, the page becomes a picture with the boxes black, and the report says so.</text>
+</svg>

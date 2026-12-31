@@ -9,6 +9,8 @@ it with several boxes, the original shape can stay in the file.
 It also removes hidden information such as attachments and bookmarks. Visible
 comments and form values can still appear on the page.
 
+![The four steps: you mark boxes, the content under them is removed, two other PDF readers check the page, then black boxes are drawn and hidden data is removed. If a check fails, the page becomes a picture.](https://raw.githubusercontent.com/hantswilliams/pdf-expunge/main/docs/images/four-steps.svg)
+
 **Alpha release.** Review the finished PDF before sharing it.
 
 ## Install
@@ -75,6 +77,11 @@ It exits with 0 when the new PDF was written, 1 when a word would still have
 been readable, and 2 when it couldn't run.
 
 ## What it does
+
+![A page beside its drawing instructions. The character codes for a name are removed from the instruction and a spacing number takes their place. A black box is drawn. Bookmarks, attachments and document properties are removed.](https://raw.githubusercontent.com/hantswilliams/pdf-expunge/main/docs/images/inside-the-file.svg)
+
+The animation above is an illustration with made-up values. The steps, in the
+order they run:
 
 1. Comments and form values that show on a page are drawn into it. Notes,
    replies, attachments, bookmarks, scripts, outside links, document

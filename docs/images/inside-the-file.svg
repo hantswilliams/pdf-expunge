@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 380" width="880" height="380" role="img"
+     aria-label="A page beside its drawing instructions. A box is marked over a name. The character codes for the name are removed from the instruction and a spacing number takes their place. A black box is drawn. Bookmarks, attachments and document properties are removed.">
+  <style>
+    text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+    .code text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; fill: #e6edf3; }
+    .code .c { fill: #8b949e; font-size: 11px; }
+    .code .g { fill: #7ee787; }
+    .cap { font-size: 11px; fill: #656d76; }
+    .bar { fill: #d0d7de; }
+    .mark { opacity: 0; animation: mark 14s infinite; }
+    .hl { opacity: 0; animation: hl 14s infinite; }
+    .old { opacity: 0; animation: old 14s infinite; }
+    .new { animation: new 14s infinite; }
+    .box { transform-box: fill-box; transform-origin: left center; animation: box 14s infinite; }
+    .boxline { animation: boxline 14s infinite; }
+    .s1, .s2, .s3 { transform-box: fill-box; transform-origin: left center; }
+    .s1 { animation: s1 14s infinite; } .s2 { animation: s2 14s infinite; } .s3 { animation: s3 14s infinite; }
+    .r1 { animation: r1 14s infinite; } .r2 { animation: r2 14s infinite; } .r3 { animation: r3 14s infinite; }
+    @keyframes mark { 0%, 5% { opacity: 0; } 9%, 44% { opacity: 1; } 50%, 100% { opacity: 0; } }
+    @keyframes hl { 0%, 14% { opacity: 0; } 18%, 32% { opacity: .55; } 36%, 100% { opacity: 0; } }
+    @keyframes old { 0%, 32% { opacity: 1; } 36%, 100% { opacity: 0; } }
+    @keyframes new { 0%, 36% { opacity: 0; } 40%, 95% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes box { 0%, 46% { transform: scaleX(0); } 52%, 95% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
+    @keyframes boxline { 0%, 46% { opacity: 0; } 52%, 95% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes s1 { 0%, 60% { transform: scaleX(0); } 65%, 95% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
+    @keyframes s2 { 0%, 66% { transform: scaleX(0); } 71%, 95% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
+    @keyframes s3 { 0%, 72% { transform: scaleX(0); } 77%, 95% { transform: scaleX(1); } 100% { transform: scaleX(0); } }
+    @keyframes r1 { 0%, 62% { opacity: 0; } 66%, 95% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes r2 { 0%, 68% { opacity: 0; } 72%, 95% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes r3 { 0%, 74% { opacity: 0; } 78%, 95% { opacity: 1; } 100% { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+  </style>
+  <rect x="0.5" y="0.5" width="879" height="379" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+
+  <!-- the page -->
+  <text class="cap" x="30" y="30">What you see</text>
+  <rect x="30" y="40" width="230" height="310" rx="3" fill="#fff" stroke="#c9d1d9"/>
+  <rect class="bar" x="50" y="62" width="90" height="7"/><rect class="bar" x="50" y="76" width="70" height="7"/>
+  <text x="50" y="118" font-size="12">Dear</text>
+  <text class="old" x="80" y="118" font-size="12" textLength="76" lengthAdjust="spacingAndGlyphs">Jane Example</text>
+  <text x="158" y="118" font-size="12">,</text>
+  <rect class="bar" x="50" y="136" width="190" height="7"/><rect class="bar" x="50" y="150" width="176" height="7"/>
+  <rect class="bar" x="50" y="164" width="190" height="7"/><rect class="bar" x="50" y="178" width="130" height="7"/>
+  <rect class="bar" x="50" y="202" width="190" height="7"/><rect class="bar" x="50" y="216" width="160" height="7"/>
+  <rect class="bar" x="50" y="230" width="184" height="7"/><rect class="bar" x="50" y="244" width="90" height="7"/>
+  <rect class="bar" x="50" y="290" width="70" height="7"/>
+  <rect class="box" x="78" y="105" width="80" height="17" fill="#000"/>
+  <rect class="mark" x="78" y="105" width="80" height="17" fill="none" stroke="#cf222e" stroke-width="1.5" stroke-dasharray="5 3"/>
+
+  <!-- the file -->
+  <text class="cap" x="290" y="30">What is in the file</text>
+  <rect x="290" y="40" width="560" height="310" rx="8" fill="#0d1117"/>
+  <g class="code">
+    <text class="c" x="310" y="66">% the page's drawing instructions</text>
+    <text x="310" y="92">BT /F1 12 Tf 50 716 Td</text>
+    <rect class="hl" x="356.8" y="101" width="93.6" height="18" rx="2" fill="#f85149"/>
+    <text class="old" x="310" y="114" textLength="179.4" lengthAdjust="spacingAndGlyphs">(Dear Jane Example,) Tj</text>
+    <g class="new">
+      <text x="310" y="114">[(Dear ) <tspan class="g">-6012</tspan> (,)] TJ</text>
+      <text class="c" x="500" y="114">% codes removed; -6012 holds the comma in place</text>
+    </g>
+    <text x="310" y="136">ET</text>
+    <g class="boxline">
+      <text class="g" x="310" y="158">0 g 77.5 703.5 81 16 re f</text>
+      <text class="c" x="530" y="158">% the black box, drawn last</text>
+    </g>
+
+    <text class="c" x="310" y="206">% kept off the page</text>
+    <text x="310" y="232">/Outlines</text><text class="c" x="470" y="232" font-size="13">2 bookmarks</text>
+    <rect class="s1" x="306" y="227" width="270" height="1.5" fill="#f85149"/><text class="g r1" x="600" y="232">removed</text>
+    <text x="310" y="256">/EmbeddedFiles</text><text class="c" x="470" y="256" font-size="13">1 attachment</text>
+    <rect class="s2" x="306" y="251" width="270" height="1.5" fill="#f85149"/><text class="g r2" x="600" y="256">removed</text>
+    <text x="310" y="280">/Info, XMP</text><text class="c" x="470" y="280" font-size="13">author, dates</text>
+    <rect class="s3" x="306" y="275" width="270" height="1.5" fill="#f85149"/><text class="g r3" x="600" y="280">removed</text>
+  </g>
+</svg>
