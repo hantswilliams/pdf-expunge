@@ -76,7 +76,7 @@ REDRAWN_SHARE = 0.10
 REDRAWN_PIXELS = 2
 PLUMBER_PLACE_TOL = 2.0    # (d), points: pdfminer does not add the character spacing after an
 #                            operator's last glyph, so it sees the rest of a line move by it
-#                            when an operator goes whole
+#                            when an operator is removed whole
 ORIGIN_TOL = 0.25          # (d), points: PDFium keeps widths as whole thousandths
 # (d), points: where a glyph of a CID font was removed, PDFium may read it
 # up to this much further along the line than the layout draws it (0.5 as a

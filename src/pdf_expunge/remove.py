@@ -31,7 +31,7 @@ are JPDFium's:
     new object for this one place, so the same form drawn elsewhere, on
     this page or another, keeps its text;
   - a copy of the removed text kept beside it (/ActualText, /Alt, /E on
-    marked content, around the text or around the form that draws it) goes
+    marked content, around the text or around the form that draws it) is removed
     with it.
 
 Nothing is drawn here: the cover over each box is the caller's.
@@ -225,10 +225,10 @@ def _number(value: float):
 
 def _reshow(instruction, glyphs: list[Glyph], removed_indexes: set[int]) -> list:
     """The instructions that draw what is left of one text operator: the codes
-    that stay, and in place of each run that went, the distance it covered.
+    that are kept, and in place of each run that was removed, the distance it covered.
 
-    When the operator's first glyph goes, what comes before the first glyph
-    that stays is written as a TJ of its own. To the PDF specification the
+    When the operator's first glyph is removed, what comes before the first glyph
+    that is kept is written as a TJ of its own. To the PDF specification the
     two TJs are the one; pdfminer, which the check reads with, adds the
     character spacing once more after a number that opens an array, and
     would see every later glyph of the line move by it."""
