@@ -8,16 +8,16 @@
 
 `pdf_expunge.content.layout` says where everything lands. Here:
 
-  text      the character codes under a box are cut out of their text
+  text      the character codes under a box are removed from their text
             operator and a spacing number is written where they were, so
-            every code that stays is drawn where it was;
+            every code that is kept is drawn where it was;
   images    the samples under a box are blanked in a new image drawn in
             place of the old (`pdf_expunge.images`); an image the boxes
-            cover, or that cannot be read, is taken out whole, and so is an
-            inline image a box touches. `images=WHOLE` takes out every
+            cover, or that cannot be read, is removed whole, and so is an
+            inline image a box touches. `images=WHOLE` removes every
             image a box touches;
-  drawings  a path that one box covers whole is taken out. A path a
-            box only partly covers stays, for the cover drawn over the box
+  drawings  a path that one box covers whole is removed. A path a
+            box only partly covers is kept, for the cover drawn over the box
             to hide, and a path that sets the clip is never touched:
             removing part of a clip can uncover what it was hiding.
 
@@ -26,7 +26,7 @@ are JPDFium's:
 
   - a page is changed whole or not at all. If anything under a box cannot
     be removed with certainty, `Removal.cannot` says why, the page is left
-    as it was, and the caller flattens it;
+    as it was, and the caller flattens it (makes it a picture);
   - a form (a letterhead, a merged page) that loses text is written as a
     new object for this one place, so the same form drawn elsewhere, on
     this page or another, keeps its text;
@@ -49,7 +49,7 @@ from .content import TEXT_COPIES, Content, Fonts, Glyph, Use, layout, page_resou
 from .images import erase, touches
 
 Box = tuple[float, float, float, float]      # x0, y0, x1, y1 in PDF user space
-# A glyph goes once this share of its cell is under a box:
+# A glyph is removed once this share of its cell is under a box:
 # a box drawn a little tight still takes the letters at its edges.
 UNDER = 0.10
 NOT_COPIED = ("/Length", "/Filter", "/DecodeParms")
@@ -58,40 +58,42 @@ PIXELS, WHOLE, KEEP = "pixels", "whole", "keep"
 # reasons from the layout that only matter when text is to be removed
 OF_TEXT = ("font not readable", "Type3 font", "vertical writing", "CMap with codes of several lengths",
            "font size zero", "no font set")
-COVER_TOL = 0.01         # points: a drawing this far outside a box's edge is still covered by it
+INSIDE_TOL = 0.01        # points: a drawing this far outside a box's edge still counts as inside it
 
 
 @dataclass
 class Removal:
     """What `remove` did to one page."""
-    glyphs: int = 0                                   # character codes taken out
+    glyphs: int = 0                                   # character codes removed
     forms: int = 0                                    # forms written anew for this page
     images: int = 0                                   # images drawn anew with a hole
-    images_out: int = 0                               # images taken out whole
-    drawings: int = 0                                 # paths taken out
+    images_out: int = 0                               # images removed whole
+    drawings: int = 0                                 # paths removed
     cannot: list[str] = field(default_factory=list)   # why not; the page is then unchanged
-    unread: list[str] = field(default_factory=list)   # why an image went whole that the boxes did not cover
-    images_were: list[Box] = field(default_factory=list)   # where on the page the images taken out whole were drawn
+    unread: list[str] = field(default_factory=list)   # why an image was removed whole that the boxes did not cover
+    images_were: list[Box] = field(default_factory=list)   # where on the page the images removed whole were drawn
     # The forms and images this page drew and no longer does. A page that was
     # changed lists only what it still draws; another page may list them.
     replaced: list[pikepdf.Object] = field(default_factory=list)
 
     @property
     def changed(self) -> bool:
+        """Whether the page was rewritten."""
         return bool(self.glyphs or self.images or self.images_out or self.drawings) and not self.cannot
 
 
 def _area(quad) -> float:
+    """The area of a four-cornered cell (shoelace formula)."""
     return abs(sum(quad[i][0] * quad[(i + 1) % 4][1] - quad[(i + 1) % 4][0] * quad[i][1] for i in range(4))) / 2.0
 
 
-def under(g: Glyph, boxes: list[Box], share: float = UNDER) -> bool:
+def under(glyph: Glyph, boxes: list[Box], share: float = UNDER) -> bool:
     """Is this glyph under one of the boxes: its centre inside, or `share` of
-    its cell covered. On text that is not upright the cover is measured on the
-    box around the cell, which errs towards removing."""
-    x0, y0, x1, y1 = g.bbox
+    its cell inside the box. On text that is not upright the overlap is measured
+    on the box around the cell, which errs towards removing."""
+    x0, y0, x1, y1 = glyph.bbox
     cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-    area = _area(g.quad)
+    area = _area(glyph.quad)
     for bx0, by0, bx1, by1 in boxes:
         if bx0 <= cx <= bx1 and by0 <= cy <= by1:
             return True
@@ -106,64 +108,70 @@ def under(g: Glyph, boxes: list[Box], share: float = UNDER) -> bool:
 class _Plan:
     """What to change in one content stream; nothing is changed while planning."""
     content: Content
-    shows: dict[int, tuple[list[Glyph], set[int]]] = field(default_factory=dict)   # op -> its glyphs, the ones to go
-    strip: set[int] = field(default_factory=set)        # BDC instructions that lose their text copy
-    images: dict[int, pikepdf.Object] = field(default_factory=dict)                # Do -> the image to draw instead
-    cut: set[int] = field(default_factory=set)          # instructions that go
-    children: list[tuple[Use, _Plan]] = field(default_factory=list)              # every form drawn
-    glyphs: int = 0
+    # Each dictionary and set below is keyed by the index of an instruction in the stream.
+    # text instruction -> its glyphs, and which of them are removed (by position in that list)
+    shows: dict[int, tuple[list[Glyph], set[int]]] = field(default_factory=dict)
+    without_copies: set[int] = field(default_factory=set)      # BDC instructions that lose their text copy
+    images: dict[int, pikepdf.Object] = field(default_factory=dict)     # Do -> the image to draw instead
+    removed: set[int] = field(default_factory=set)             # instructions that are removed
+    children: list[tuple[Use, _Plan]] = field(default_factory=list)     # every form drawn
+    glyphs: int = 0                                            # how many glyphs are removed, forms included
 
     @property
     def changed(self) -> bool:
-        return bool(self.shows or self.images or self.cut or any(c.changed for _, c in self.children))
+        """Whether this stream, or a form it draws, has anything to rewrite."""
+        return bool(self.shows or self.images or self.removed or any(child.changed for _, child in self.children))
 
 
 def _plan(content: Content, boxes: list[Box], share: float, cannot: list[str], text: bool) -> _Plan:
     """The text to go, here and in every form drawn."""
     plan = _Plan(content)
 
-    def untag(op: int) -> None:
-        """The text copies on the marked content around instruction `op` go."""
+    def untag(index: int) -> None:
+        """The text copies on the marked content around instruction `index` go."""
         for start, end, inline in content.tagged:
-            if start < op < end:
+            if start < index < end:
                 if inline:
-                    plan.strip.add(start)
+                    plan.without_copies.add(start)
                 else:
                     cannot.append("a copy of the text in a named property list")
 
-    by_op: dict[int, list[tuple[Glyph, bool]]] = defaultdict(list)
-    split: set[int] = set()          # doubtful runs (Glyph.run) of which some glyph is to stay
-    for g in content.glyphs if text else ():
-        hit = under(g, boxes, share)
-        by_op[g.instruction_index].append((g, hit))
-        if g.run and not hit:
-            split.add(g.run)
-    for op, found in by_op.items():
-        glyphs = [g for g, _ in found]
-        hits = {i for i, (_, hit) in enumerate(found) if hit}
-        if not hits:
+    by_instruction: dict[int, list[tuple[Glyph, bool]]] = defaultdict(list)
+    split_runs: set[int] = set()     # doubtful runs (Glyph.run) of which some glyph is kept
+    for glyph in content.glyphs if text else ():
+        removed = under(glyph, boxes, share)
+        by_instruction[glyph.instruction_index].append((glyph, removed))
+        if glyph.run and not removed:
+            split_runs.add(glyph.run)
+    for index, flagged in by_instruction.items():
+        glyphs = [glyph for glyph, _ in flagged]
+        removed_indexes = {position for position, (_, removed) in enumerate(flagged) if removed}
+        if not removed_indexes:
             continue
         # where a doubtful glyph stands matters only when one of its run stays
-        if any(glyphs[i].unsure and glyphs[i].run in split for i in hits):
+        if any(glyphs[position].unsure and glyphs[position].run in split_runs for position in removed_indexes):
             cannot.append("text after a code the font gives no width")
-        if any(glyphs[i].render >= 4 for i in hits):
+        if any(glyphs[position].render >= 4 for position in removed_indexes):
             cannot.append("text used as a clipping shape")
-        plan.shows[op] = (glyphs, hits)
-        plan.glyphs += len(hits)
-        untag(op)
+        plan.shows[index] = (glyphs, removed_indexes)
+        plan.glyphs += len(removed_indexes)
+        untag(index)
     for use in content.forms:
         child = _plan(use.content, boxes, share, cannot, text)
         plan.children.append((use, child))
         plan.glyphs += child.glyphs
         if child.glyphs:
-            untag(use.instruction_index)            # a tag here around the form holds a copy of what went inside it
+            untag(use.instruction_index)     # a tag here around the form holds a copy of what was removed inside it
     return plan
 
 
-def _covered(bbox: Box, boxes: list[Box]) -> bool:
+def _whole_in_a_box(bbox: Box, boxes: list[Box]) -> bool:
+    """Is `bbox` wholly inside one of the boxes (to INSIDE_TOL)? Several
+    boxes that hide it only together do not count."""
     x0, y0, x1, y1 = bbox
-    return any(b[0] - COVER_TOL <= x0 and x1 <= b[2] + COVER_TOL and b[1] - COVER_TOL <= y0 and y1 <= b[3] + COVER_TOL
-               for b in boxes)
+    return any(box[0] - INSIDE_TOL <= x0 and x1 <= box[2] + INSIDE_TOL
+               and box[1] - INSIDE_TOL <= y0 and y1 <= box[3] + INSIDE_TOL
+               for box in boxes)
 
 
 def _drawn_at(ctm) -> Box:
@@ -173,7 +181,8 @@ def _drawn_at(ctm) -> Box:
     return (min(xs), min(ys), max(xs), max(ys))
 
 
-def _plan_rest(pdf: pikepdf.Pdf, plan: _Plan, boxes: list[Box], images: str, drawings: bool, done: Removal) -> None:
+def _plan_rest(pdf: pikepdf.Pdf, plan: _Plan, boxes: list[Box], images: str, drawings: bool,
+               removal: Removal) -> None:
     """The images and drawings to go, added to a plan whose text is settled.
     New images are made here as objects nothing refers to; a file saved
     without them being drawn does not hold them."""
@@ -181,39 +190,40 @@ def _plan_rest(pdf: pikepdf.Pdf, plan: _Plan, boxes: list[Box], images: str, dra
     for use in content.images if images != KEEP else ():
         if use.name is None or images == WHOLE:
             if touches(use.ctm, boxes):
-                plan.cut.add(use.instruction_index)
-                done.images_out += 1
-                done.images_were.append(_drawn_at(use.ctm))
+                plan.removed.add(use.instruction_index)
+                removal.images_out += 1
+                removal.images_were.append(_drawn_at(use.ctm))
                 if use.name is not None:
-                    done.replaced.append(use.obj)
+                    removal.replaced.append(use.obj)
             continue
-        found = erase(pdf, use.obj, use.ctm, boxes, content.resources)
-        if found is None:
+        erased = erase(pdf, use.obj, use.ctm, boxes, content.resources)
+        if erased is None:
             continue
-        done.replaced.append(use.obj)
-        if found.whole:
-            plan.cut.add(use.instruction_index)
-            done.images_out += 1
-            done.images_were.append(_drawn_at(use.ctm))
-            if found.why:
-                done.unread.append(found.why)
+        removal.replaced.append(use.obj)
+        if erased.whole:
+            plan.removed.add(use.instruction_index)
+            removal.images_out += 1
+            removal.images_were.append(_drawn_at(use.ctm))
+            if erased.why:
+                removal.unread.append(erased.why)
         else:
-            plan.images[use.instruction_index] = found.new
-            done.images += 1
-    for d in content.paths if drawings else ():
-        if d.clean and not d.clip and d.paint != "n" and _covered(d.bbox, boxes):
-            plan.cut.update(range(d.start, d.end + 1))
-            done.drawings += 1
+            plan.images[use.instruction_index] = erased.new
+            removal.images += 1
+    for path in content.paths if drawings else ():
+        if path.clean and not path.clip and path.paint != "n" and _whole_in_a_box(path.bbox, boxes):
+            plan.removed.update(range(path.start, path.end + 1))
+            removal.drawings += 1
     for _use, child in plan.children:
-        _plan_rest(pdf, child, boxes, images, drawings, done)
+        _plan_rest(pdf, child, boxes, images, drawings, removal)
 
 
-def _number(v: float):
-    v = round(v, 4)          # of a thousandth of the font size: far below anything drawn
-    return int(v) if v == int(v) else Decimal(f"{v:.4f}")
+def _number(value: float):
+    """A distance as a TJ array holds it: a whole number where it is one."""
+    value = round(value, 4)          # of a thousandth of the font size: far below anything drawn
+    return int(value) if value == int(value) else Decimal(f"{value:.4f}")
 
 
-def _reshow(ins, glyphs: list[Glyph], hits: set[int]) -> list:
+def _reshow(instruction, glyphs: list[Glyph], removed_indexes: set[int]) -> list:
     """The instructions that draw what is left of one text operator: the codes
     that stay, and in place of each run that went, the distance it covered.
 
@@ -222,73 +232,75 @@ def _reshow(ins, glyphs: list[Glyph], hits: set[int]) -> list:
     two TJs are the one; pdfminer, which the check reads with, adds the
     character spacing once more after a number that opens an array, and
     would see every later glyph of the line move by it."""
-    op = str(ins.operator)
-    a = ins.operands
-    items = list(a[0]) if op == "TJ" else [a[2] if op == '"' else a[0]]
+    operator = str(instruction.operator)
+    operands = instruction.operands
+    items = list(operands[0]) if operator == "TJ" else [operands[2] if operator == '"' else operands[0]]
     by_item: dict[int, list[tuple[Glyph, bool]]] = defaultdict(list)
-    for i, g in enumerate(glyphs):
-        by_item[g.item].append((g, i in hits))
-    new: list = []
-    kept = bytearray()
-    gap = 0.0
+    for glyph_position, glyph in enumerate(glyphs):
+        by_item[glyph.item].append((glyph, glyph_position in removed_indexes))
+    new_items: list = []
+    kept = bytearray()       # the codes that stay, until the next gap closes the string
+    gap = 0.0                # the distance the removed codes covered, as one TJ number
 
     def close_string() -> None:
         if kept:
-            new.append(pikepdf.String(bytes(kept)))
+            new_items.append(pikepdf.String(bytes(kept)))
             kept.clear()
 
     def close_gap() -> None:
         nonlocal gap
         if gap:
             close_string()
-            new.append(_number(gap))
+            new_items.append(_number(gap))
             gap = 0.0
 
-    for i, it in enumerate(items):
-        if not isinstance(it, pikepdf.String):
+    for item_index, item in enumerate(items):
+        if not isinstance(item, pikepdf.String):
             close_gap()
             close_string()
-            new.append(it)
+            new_items.append(item)
             continue
-        data, at = bytes(it), 0
-        for g, hit in sorted(by_item.get(i, ()), key=lambda gh: gh[0].start):
-            if g.start > at:             # bytes that are no code of this font: left as they are
+        data, position = bytes(item), 0
+        for glyph, removed in sorted(by_item.get(item_index, ()), key=lambda pair: pair[0].start):
+            if glyph.start > position:             # bytes that are no code of this font: left as they are
                 close_gap()
-                kept.extend(data[at:g.start])
-            if hit:
-                gap -= g.advance
+                kept.extend(data[position:glyph.start])
+            if removed:
+                gap -= glyph.advance
             else:
                 close_gap()
-                kept.extend(data[g.start:g.end])
-            at = g.end
-        if at < len(data):
+                kept.extend(data[glyph.start:glyph.end])
+            position = glyph.end
+        if position < len(data):
             close_gap()
-            kept.extend(data[at:])
+            kept.extend(data[position:])
         close_string()
     close_gap()
 
     out = []
-    if op == '"':
-        out += [ContentStreamInstruction([a[0]], Operator("Tw")), ContentStreamInstruction([a[1]], Operator("Tc"))]
-    if op in ("'", '"'):
+    if operator == '"':
+        out += [ContentStreamInstruction([operands[0]], Operator("Tw")),
+                ContentStreamInstruction([operands[1]], Operator("Tc"))]
+    if operator in ("'", '"'):
         out.append(ContentStreamInstruction([], Operator("T*")))
     # glyphs are in drawing order: the first is the operator's first glyph
-    opened_by_glyph = all(isinstance(it, pikepdf.String) for it in items[:glyphs[0].item])
-    stays = next((n for n, el in enumerate(new) if isinstance(el, pikepdf.String)), None)
-    if opened_by_glyph and 0 in hits and stays:
-        out.append(ContentStreamInstruction([Array(new[:stays])], Operator("TJ")))
-        new = new[stays:]
-    out.append(ContentStreamInstruction([Array(new)], Operator("TJ")))
+    opened_by_glyph = all(isinstance(item, pikepdf.String) for item in items[:glyphs[0].item])
+    first_kept = next((n for n, element in enumerate(new_items) if isinstance(element, pikepdf.String)), None)
+    if opened_by_glyph and 0 in removed_indexes and first_kept:
+        out.append(ContentStreamInstruction([Array(new_items[:first_kept])], Operator("TJ")))
+        new_items = new_items[first_kept:]
+    out.append(ContentStreamInstruction([Array(new_items)], Operator("TJ")))
     return out
 
 
-def _without_copies(ins):
-    tag, props = ins.operands[0], ins.operands[1]
-    left = Dictionary()
+def _without_copies(instruction):
+    """A BDC instruction again, its property list without the text copies."""
+    tag, props = instruction.operands[0], instruction.operands[1]
+    kept = Dictionary()
     for key in props.keys():
         if key not in TEXT_COPIES:
-            left[key] = props[key]
-    return ContentStreamInstruction([tag, left], Operator("BDC"))
+            kept[key] = props[key]
+    return ContentStreamInstruction([tag, kept], Operator("BDC"))
 
 
 def _own_resources(resources, added: dict[str, pikepdf.Object], needed: set[str]) -> Dictionary:
@@ -313,6 +325,7 @@ def _own_resources(resources, added: dict[str, pikepdf.Object], needed: set[str]
 
 
 def _fresh_name(resources, taken: set[str]) -> str:
+    """An /XObject name that neither `resources` nor `taken` holds yet; added to `taken`."""
     old = resources.get("/XObject") if resources is not None else None
     used = set(old.keys()) if old is not None else set()
     n = 1
@@ -322,21 +335,23 @@ def _fresh_name(resources, taken: set[str]) -> str:
     return f"/ExpungeR{n}"
 
 
-def _drawn(instructions) -> set[str]:
-    return {str(ins.operands[0]) for ins in instructions if str(ins.operator) == "Do"}
+def _names_drawn(instructions) -> set[str]:
+    """The /XObject names these instructions draw (Do)."""
+    return {str(instruction.operands[0]) for instruction in instructions if str(instruction.operator) == "Do"}
 
 
 def _borrows(content: Content) -> set[str]:
     """The names an unchanged content draws by, with those of the forms in it
     that have no /Resources of their own and so look theirs up in its."""
-    out = _drawn(content.instructions)
+    out = _names_drawn(content.instructions)
     for use in content.forms:
         if use.obj.get("/Resources") is None:
             out |= _borrows(use.content)
     return out
 
 
-def _build(pdf: pikepdf.Pdf, plan: _Plan, done: Removal) -> tuple[bytes, dict[str, pikepdf.Object], set[str]]:
+def _build(pdf: pikepdf.Pdf, plan: _Plan,
+           removal: Removal) -> tuple[bytes, dict[str, pikepdf.Object], set[str]]:
     """The new stream for this plan's content, the new forms and images it
     draws under the names it now draws them by, and every name its
     resources must still hold. Makes objects; changes none."""
@@ -346,40 +361,40 @@ def _build(pdf: pikepdf.Pdf, plan: _Plan, done: Removal) -> tuple[bytes, dict[st
     taken: set[str] = set()
     needed: set[str] = set()
     for use, child in plan.children:
-        own = use.obj.get("/Resources") is not None
+        has_own_resources = use.obj.get("/Resources") is not None
         if not child.changed:
-            if not own:
+            if not has_own_resources:
                 needed |= _borrows(child.content)
             continue
-        data, inner, wanted = _build(pdf, child, done)
+        data, inner, wanted = _build(pdf, child, removal)
         form = pdf.make_stream(data)
         for key in use.obj.keys():
             if key not in NOT_COPIED:
                 form[key] = use.obj[key]
-        if own or inner:
+        if has_own_resources or inner:
             form["/Resources"] = _own_resources(child.content.resources, inner, wanted)
         else:
             needed |= wanted
         name = _fresh_name(content.resources, taken)
         renamed[use.instruction_index], added[name] = name, form
-        done.forms += 1
-        done.replaced.append(use.obj)
-    for op, image in plan.images.items():
+        removal.forms += 1
+        removal.replaced.append(use.obj)
+    for index, image in plan.images.items():
         name = _fresh_name(content.resources, taken)
-        renamed[op], added[name] = name, image
+        renamed[index], added[name] = name, image
     out = []
-    for k, ins in enumerate(content.instructions):
-        if k in plan.cut:
+    for index, instruction in enumerate(content.instructions):
+        if index in plan.removed:
             continue
-        if k in plan.shows:
-            out.extend(_reshow(ins, *plan.shows[k]))
-        elif k in renamed:
-            out.append(ContentStreamInstruction([Name(renamed[k])], Operator("Do")))
-        elif k in plan.strip:
-            out.append(_without_copies(ins))
+        if index in plan.shows:
+            out.extend(_reshow(instruction, *plan.shows[index]))
+        elif index in renamed:
+            out.append(ContentStreamInstruction([Name(renamed[index])], Operator("Do")))
+        elif index in plan.without_copies:
+            out.append(_without_copies(instruction))
         else:
-            out.append(ins)
-    return pikepdf.unparse_content_stream(out), added, needed | _drawn(out)
+            out.append(instruction)
+    return pikepdf.unparse_content_stream(out), added, needed | _names_drawn(out)
 
 
 def remove(pdf: pikepdf.Pdf, page: pikepdf.Page, boxes: list[Box], fonts: Fonts, *, text: bool = True,
@@ -394,24 +409,24 @@ def remove(pdf: pikepdf.Pdf, page: pikepdf.Page, boxes: list[Box], fonts: Fonts,
     the streams replaced here are not in the file it writes. `content`: the
     page's layout (`content.layout` with `fonts`), when the caller has
     it already; planning changes nothing in it."""
-    done = Removal()
+    removal = Removal()
     if not boxes:
-        return done
+        return removal
     content = layout(page, fonts) if content is None else content
-    done.cannot += [w for w in content.all_unsupported() if text or w not in OF_TEXT]
-    plan = _plan(content, boxes, share, done.cannot, text)
-    done.cannot = sorted(set(done.cannot))
-    done.glyphs = plan.glyphs
-    if done.cannot:
-        return done
-    _plan_rest(pdf, plan, boxes, images, drawings, done)
+    removal.cannot += [reason for reason in content.all_unsupported() if text or reason not in OF_TEXT]
+    plan = _plan(content, boxes, share, removal.cannot, text)
+    removal.cannot = sorted(set(removal.cannot))
+    removal.glyphs = plan.glyphs
+    if removal.cannot:
+        return removal
+    _plan_rest(pdf, plan, boxes, images, drawings, removal)
     if not plan.changed:
-        return done
-    data, added, needed = _build(pdf, plan, done)
+        return removal
+    data, added, needed = _build(pdf, plan, removal)
     stream = pdf.make_stream(data)
     page.obj["/Resources"] = _own_resources(page_resources(page), added, needed)
     page.obj["/Contents"] = stream
-    return done
+    return removal
 
 
 def remove_text(pdf: pikepdf.Pdf, page: pikepdf.Page, boxes: list[Box], fonts: Fonts, *,
