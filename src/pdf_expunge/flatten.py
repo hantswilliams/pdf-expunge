@@ -101,9 +101,9 @@ def redact_pages(original: bytes, boxes: dict[int, list[Box]], *, gone: dict[int
         checked = [i for i in results if not refused[i]]
         for i, failures in check_pages(
                 original, after, {i: boxes.get(i, []) for i in checked}, gone, share=share,
-                pictures={i: pictures[i] for i in checked if i in pictures},
-                cleared={i: results[i].pictures.images_were for i in checked if results[i].pictures},
-                layouts=layouts).items():
+                image_boxes={i: pictures[i] for i in checked if i in pictures},
+                image_places={i: results[i].pictures.images_were for i in checked if results[i].pictures},
+                contents=layouts).items():
             results[i].failed = failures
         for i, r in results.items():
             if refused[i]:

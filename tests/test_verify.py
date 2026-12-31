@@ -193,14 +193,14 @@ def test_d_a_character_only_pdfium_stops_reading():
     """pdfminer, whose font code the redactor shares, is not the only reader
     asked whether a character outside the boxes is still there."""
     from types import SimpleNamespace as G
-    lay = {"glyphs": [G(cid=1, origin=(100, 700)), G(cid=2, origin=(110, 700)), G(cid=3, origin=(120, 700))],
-           "goes": [False, True, False]}
-    pm0 = [((100, 700, 105, 710), 1), ((110, 700, 115, 710), 2), ((120, 700, 125, 710), 3)]
-    pm1 = [pm0[0], pm0[2]]
-    pd0 = {"origins": [(100, 700), (110, 700), (120, 700)], "inked": [(100, 700), (110, 700), (120, 700)]}
+    expected = {"glyphs": [G(cid=1, origin=(100, 700)), G(cid=2, origin=(110, 700)), G(cid=3, origin=(120, 700))],
+           "removed": [False, True, False]}
+    miner_before = [((100, 700, 105, 710), 1), ((110, 700, 115, 710), 2), ((120, 700, 125, 710), 3)]
+    miner_after = [miner_before[0], miner_before[2]]
+    pdfium_before = {"origins": [(100, 700), (110, 700), (120, 700)], "inked": [(100, 700), (110, 700), (120, 700)]}
     whole = {"origins": [(100, 700), (120, 700)]}
-    assert verify._outside(0, [], lay, pm0, pm1, pd0, whole) == []
-    assert verify._outside(0, [], lay, pm0, pm1, pd0, {"origins": [(100, 700)]}) == [
+    assert verify._outside(0, [], expected, miner_before, miner_after, pdfium_before, whole) == []
+    assert verify._outside(0, [], expected, miner_before, miner_after, pdfium_before, {"origins": [(100, 700)]}) == [
         "(d) PDFium no longer reads 1 character(s) outside the boxes"]
 
 

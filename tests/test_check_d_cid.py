@@ -36,11 +36,11 @@ def lost(font, read_at, turned=False) -> list[str]:
     else:
         gs = [glyph(100, 700, font), glyph(110, 700, font), glyph(120, 700, font)]
         before = [(100, 700), read_at, (120, 700)]
-    lay = {"glyphs": gs, "goes": [False, True, False]}
-    pm0 = [((g.origin[0], g.origin[1], g.origin[0] + 5, g.origin[1] + 10), 1) for g in gs]
-    pd0 = {"origins": before, "inked": before}
-    pd1 = {"origins": [before[0], before[2]]}
-    return verify._outside(0, [], lay, pm0, [pm0[0], pm0[2]], pd0, pd1)
+    expected = {"glyphs": gs, "removed": [False, True, False]}
+    miner_before = [((g.origin[0], g.origin[1], g.origin[0] + 5, g.origin[1] + 10), 1) for g in gs]
+    pdfium_before = {"origins": before, "inked": before}
+    pdfium_after = {"origins": [before[0], before[2]]}
+    return verify._outside(0, [], expected, miner_before, [miner_before[0], miner_before[2]], pdfium_before, pdfium_after)
 
 
 def test_a_cid_glyph_that_went_read_further_along_its_line_is_not_lost():
