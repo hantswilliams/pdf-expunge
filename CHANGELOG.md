@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0a1 (not released yet)
+## 0.1.0a1 (2026-12-30)
 
 - `redact()` and `pdf-expunge redact`: take text, pictures and drawings under
   boxes, and the data a PDF keeps off its pages, out of a PDF.
