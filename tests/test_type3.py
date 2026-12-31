@@ -217,8 +217,8 @@ def test_a_pictures_box_on_a_page_with_type3_text_keeps_the_text():
         res["/Font"]["/F3"] = type3(pdf)
         res["/XObject"] = Dictionary(Im1=IMAGES["RGB"](pdf))
     data = pdf_of(DRAW + b" " + LINE, build=build)
-    r = Round(data, {}, pictures={0: [(60, 70, 120, 120)]}).ok()
-    assert r.pages[0].pictures.images_out == 1 and len(cells(r.data).glyphs) == 6
+    r = Round(data, {}, image_boxes={0: [(60, 70, 120, 120)]}).ok()
+    assert r.pages[0].image_removal.images_out == 1 and len(cells(r.data).glyphs) == 6
     r.absent(NOISE.tobytes())
 
 

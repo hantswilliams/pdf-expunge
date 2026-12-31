@@ -70,37 +70,37 @@ class Doc:
         return b"\n".join(o.read_bytes() for o in saved.objects if isinstance(o, pikepdf.Stream))
 
 
-def check(doc: Doc, boxes, *, page: int = 0, gone: int):
+def check(doc: Doc, boxes, *, page: int = 0, removed: int):
     """Remove, and hold the page to the rule: every glyph not under a box is
     where it was, and no other glyph is left."""
     done = doc.remove(boxes, page)
-    assert not done.cannot and done.glyphs == gone
+    assert not done.cannot and done.glyphs == removed
     assert doc.glyphs(page, saved=True) == doc.stay
     return done
 
 
 def test_the_end_of_a_string_goes_and_the_rest_stays_put():
     doc = Doc(b"BT /F1 10 Tf 100 700 Td (Hello World) Tj ET")
-    check(doc, [WORLD], gone=5)
+    check(doc, [WORLD], removed=5)
     assert doc.text() == "Hello"
     assert b"World" not in doc.every_stream()
 
 
 def test_the_middle_of_a_string_goes_and_both_ends_stay_put():
     doc = Doc(b"BT /F1 10 Tf 100 700 Td (Hello World) Tj ET")
-    check(doc, [(115.1, 695, 134.9, 712)], gone=4)         # "lo W"
+    check(doc, [(115.1, 695, 134.9, 712)], removed=4)         # "lo W"
     assert doc.text().replace(" ", "") == "Helorld"
 
 
 def test_two_boxes_on_one_operator():
     doc = Doc(b"BT /F1 10 Tf 100 700 Td (Hello World Hello World) Tj ET")
-    check(doc, [(100.1, 695, 122.7, 712), (154.5, 695, 177.2, 712)], gone=10)
+    check(doc, [(100.1, 695, 122.7, 712), (154.5, 695, 177.2, 712)], removed=10)
     assert doc.text().split() == ["World", "World"]
 
 
 def test_kerning_numbers_in_a_tj_array_are_kept_and_survivors_do_not_move():
     doc = Doc(b"BT /F1 10 Tf 100 700 Td [(Hel) -120 (lo) 300 ( Wor) -55.5 (ld)] TJ (after) Tj ET")
-    check(doc, [(116.3, 695, 120.9, 712)], gone=2)         # "lo", drawn 1.2 pt on by the -120
+    check(doc, [(116.3, 695, 120.9, 712)], removed=2)         # "lo", drawn 1.2 pt on by the -120
 
 
 def test_spacing_and_scaling_do_not_move_survivors():
@@ -138,7 +138,7 @@ def test_the_checks_own_reader_also_finds_survivors_where_they_were(content, box
 
 def test_a_string_removed_whole_still_holds_its_place_in_the_line():
     doc = Doc(b"BT /F1 10 Tf 100 700 Td (Hello ) Tj (World) Tj ( again) Tj ET")
-    check(doc, [(127.5, 695, 151.6, 712)], gone=5)
+    check(doc, [(127.5, 695, 151.6, 712)], removed=5)
     assert doc.text() == "Hello again"
 
 
@@ -152,7 +152,7 @@ def test_quote_operators_keep_their_line_moves():
 
 def test_two_byte_codes_go_whole():
     doc = Doc(b"BT /F2 10 Tf 100 700 Td <0003000400030004> Tj ET")
-    check(doc, [(105.1, 695, 110.9, 712)], gone=1)         # the second code, 105 to 111
+    check(doc, [(105.1, 695, 110.9, 712)], removed=1)         # the second code, 105 to 111
     assert [c for c, *_ in doc.glyphs(saved=True)] == [3, 3, 4]
 
 
@@ -170,7 +170,7 @@ def test_a_form_drawn_twice_loses_its_text_only_where_the_box_is():
     doc = Doc(b"/Fm1 Do q 1 0 0 1 0 -100 cm /Fm1 Do Q", b"/Fm1 Do",
               build=form_with(b"BT /F1 10 Tf 100 700 Td (Hello World) Tj ET"))
     shared = doc.pdf.pages[1].obj["/Resources"].objgen
-    done = check(doc, [WORLD], gone=5)
+    done = check(doc, [WORLD], removed=5)
     assert done.forms == 1
     assert doc.text(0).split() == ["Hello", "Hello", "World"]      # the placement 100 pt lower is whole
     assert doc.text(1) == "Hello World"                             # and so is the other page
@@ -187,7 +187,7 @@ def test_a_form_inside_a_form():
         resources["/XObject"]["/Outer"] = outer
 
     doc = Doc(b"/Outer Do /Fm1 Do", build=build)
-    done = check(doc, [(147.5, 695, 180, 712)], gone=5 + 1)         # "World" moved 20 right; "d" of the other
+    done = check(doc, [(147.5, 695, 180, 712)], removed=5 + 1)         # "World" moved 20 right; "d" of the other
     assert done.forms == 3                                          # the outer form, the form in it, the page's own use
 
 
@@ -204,7 +204,7 @@ def test_a_changed_page_lists_only_what_it_still_draws():
         form_with(b"BT /F1 10 Tf 100 600 Td (Never drawn) Tj ET")(pdf, spare := Dictionary(Font=resources["/Font"]))
         resources["/XObject"]["/Spare"] = spare["/XObject"]["/Fm1"]
     doc = Doc(b"/Outer Do", build=build)
-    check(doc, [WORLD], gone=5)
+    check(doc, [WORLD], removed=5)
     assert set(doc.pdf.pages[0].obj["/Resources"]["/XObject"].keys()) == {"/ExpungeR1"}
     assert b"World" not in doc.every_stream() and b"Never drawn" not in doc.every_stream()
 
@@ -223,7 +223,7 @@ def test_a_form_with_no_resources_of_its_own_still_finds_what_it_draws():
             bare["/Type"], bare["/Subtype"], bare["/BBox"] = Name.XObject, Name.Form, Array([0, 0, 612, 792])
             resources["/XObject"][name] = bare
     doc = Doc(b"/Bare Do /Still Do", build=build)
-    check(doc, [WORLD], gone=5)
+    check(doc, [WORLD], removed=5)
     assert doc.text(0).split() == ["Hello", "Kept", "words", "Other", "words"]
 
 
@@ -236,7 +236,7 @@ def test_a_scaled_and_turned_form():
 
 def test_a_copy_of_the_text_beside_it_goes_too():
     doc = Doc(b"BT /F1 10 Tf 100 700 Td (Hello ) Tj /Span <</ActualText (World) /Lang (en)>> BDC (World) Tj EMC ET")
-    check(doc, [WORLD], gone=5)
+    check(doc, [WORLD], removed=5)
     assert b"World" not in doc.every_stream() and b"/Lang" in doc.every_stream()
 
 
@@ -245,7 +245,7 @@ def test_a_copy_of_the_text_on_the_page_around_a_form_goes_too():
     content, the glyph that goes in the form it draws."""
     doc = Doc(b"/Span <</ActualText (Hello World) /Lang (en)>> BDC /Fm1 Do EMC",
               build=form_with(b"BT /F1 10 Tf 100 700 Td (Hello World) Tj ET"))
-    check(doc, [WORLD], gone=5)
+    check(doc, [WORLD], removed=5)
     assert b"World" not in doc.every_stream() and b"/Lang" in doc.every_stream()
 
 
@@ -278,7 +278,7 @@ def test_what_it_cannot_remove_with_certainty_it_leaves_whole(content, boxes, wh
 
 def test_a_tab_does_not_stop_removal_of_text_placed_afresh_after_it():
     doc = Doc(b"BT /F1 10 Tf 100 720 Td (a\t) Tj 0 -20 Td (Hello World) Tj ET")
-    check(doc, [WORLD], gone=5)
+    check(doc, [WORLD], removed=5)
 
 
 def test_doubtful_glyphs_go_when_the_box_takes_all_of_them():
@@ -286,7 +286,7 @@ def test_doubtful_glyphs_go_when_the_box_takes_all_of_them():
     a guess; with every glyph from that code to the next fresh placement
     under a box, nothing depends on the guess."""
     doc = Doc(b"BT /F1 10 Tf 100 700 Td (Hello\t\t\t\t) Tj ( World) Tj 0 -20 Td (Kept line) Tj ET")
-    check(doc, [LINE], gone=15)
+    check(doc, [LINE], removed=15)
     assert doc.text() == "Kept line"
     # a box that takes only part of the doubtful run still leaves the page whole
     doc = Doc(b"BT /F1 10 Tf 100 700 Td (Hello\t\t\t\t) Tj ( World) Tj 0 -20 Td (Kept line) Tj ET")

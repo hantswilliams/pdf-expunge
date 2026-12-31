@@ -37,9 +37,9 @@ def test_a_page_from_this_program_keeps_its_text_and_loses_the_name(path):
     data = path.read_bytes()
     boxes = words_to_go(data)
     assert len(boxes) >= 5                   # the name three times, the telephone number once
-    out, pages = redact_pages(data, {0: boxes}, gone={0: ["Reyes", "0147"]})
+    out, pages = redact_pages(data, {0: boxes}, words={0: ["Reyes", "0147"]})
     r = pages[0]
-    assert r.failed == [] and not r.flattened and r.removal.glyphs
+    assert r.reasons == [] and not r.flattened and r.removal.glyphs
     after = read(out)
     assert not any(g in after for g in GOES)
     assert all(s in after for s in STAYS)

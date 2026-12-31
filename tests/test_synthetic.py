@@ -34,20 +34,20 @@ KEEP_OPEN: list = []
 class Round:
     """`redact_pages` on a made-up file."""
 
-    def __init__(self, data: bytes, boxes: dict, gone: dict | None = None, **kw):
+    def __init__(self, data: bytes, boxes: dict, words: dict | None = None, **kw):
         self.before = data
-        self.data, self.pages = redact_pages(data, boxes, gone=gone, **kw)
+        self.data, self.pages = redact_pages(data, boxes, words=words, **kw)
 
     def ok(self, page: int = 0) -> Round:
         """The page kept its text and passed every check."""
         r = self.pages[page]
-        assert r.failed == [] and not r.flattened and not r.removal.cannot
+        assert r.reasons == [] and not r.flattened and not r.removal.cannot
         return self
 
     def flat(self, page: int = 0, *why: str) -> Round:
         """The page was flattened, for these reasons, and holds no text."""
         r = self.pages[page]
-        assert r.flattened and r.failed == list(why)
+        assert r.flattened and r.reasons == list(why)
         assert text(self.data, page) == "" and not glyphs(self.data, page)
         return self
 
@@ -85,7 +85,7 @@ def survivors(data: bytes, boxes, page: int = 0) -> list[tuple]:
 
 def test_two_boxes_on_one_line_of_one_operator():
     data = pdf_of(b"BT /F1 10 Tf 100 700 Td (Hello World Hello World) Tj ET")
-    r = Round(data, {0: [box_over(data, 0, 5), box_over(data, 12, 17)]}, gone={0: ["Hello"]}).ok()
+    r = Round(data, {0: [box_over(data, 0, 5), box_over(data, 12, 17)]}, words={0: ["Hello"]}).ok()
     assert text(r.data).split() == ["World", "World"] and r.pages[0].removal.glyphs == 10
     r.absent(b"Hello")
 
@@ -114,7 +114,7 @@ def test_an_untouched_line_with_kerning_is_written_back_byte_for_byte():
 def test_character_and_word_spacing_and_scaling(state):
     data = pdf_of(b"BT /F1 10 Tf " + state + b" 100 700 Td (Hello World Hello) Tj ( more) Tj ET")
     box = box_over(data, 6, 11)
-    r = Round(data, {0: [box]}, gone={0: ["World"]}).ok()
+    r = Round(data, {0: [box]}, words={0: ["World"]}).ok()
     assert places(r.data) == survivors(data, [box])
     r.absent(b"World")
 
@@ -194,7 +194,7 @@ def test_a_subset_truetype_font_with_no_tounicode():
             Type=Name.Font, Subtype=Name.TrueType, BaseFont=Name("/ABCDEF+Made"), FirstChar=32, LastChar=114,
             Widths=Array(widths), Encoding=Name.WinAnsiEncoding, FontDescriptor=descriptor))
     data = pdf_of(b"BT /F3 10 Tf 100 700 Td (Hello World) Tj ET", build=build)
-    r = Round(data, {0: [box_over(data, 6, 11)]}, gone={0: ["World"]}).ok()
+    r = Round(data, {0: [box_over(data, 6, 11)]}, words={0: ["World"]}).ok()
     assert text(r.data) == "Hello"
     r.absent(b"World")
 
@@ -240,7 +240,7 @@ def test_tesseracts_invisible_text_over_a_scan():
                b"<00480065006C006C006F> Tj 1 0 0 1 140 700 Tm 96 Tz <0057006F0072006C0064> Tj ET")
     data = pdf_of(content, build=build)
     assert text(data).split() == ["Hello", "World"]
-    r = Round(data, {0: [box_over(data, 5, 10)]}, gone={0: ["World"]}).ok()
+    r = Round(data, {0: [box_over(data, 5, 10)]}, words={0: ["World"]}).ok()
     assert text(r.data) == "Hello" and r.pages[0].removal.images == 1
     px = drawn(r.data)
     assert (px[84:92, 140:164] > 250).all() and (px[84:92, 100:128] < 5).all()   # the scan's "World" is paper now
@@ -258,7 +258,7 @@ def test_tesseracts_invisible_text_over_a_scan():
 def test_text_in_a_form(content, matrix, first):
     data = pdf_of(b"/Fm1 Do", build=form_with(content, matrix))
     box = box_over(data, first, first + 5)
-    r = Round(data, {0: [box]}, gone={0: ["World"]}).ok()
+    r = Round(data, {0: [box]}, words={0: ["World"]}).ok()
     assert places(r.data) == survivors(data, [box])
     r.absent(b"World")
 
@@ -271,7 +271,7 @@ def test_a_form_inside_a_form_that_the_page_also_lists():
         outer["/Resources"] = Dictionary(XObject=Dictionary(Fm1=resources["/XObject"]["/Fm1"]))
         resources["/XObject"]["/Outer"] = outer
     data = pdf_of(b"/Outer Do", build=build)
-    r = Round(data, {0: [box_over(data, 6, 11)]}, gone={0: ["World"]}).ok()
+    r = Round(data, {0: [box_over(data, 6, 11)]}, words={0: ["World"]}).ok()
     assert text(r.data) == "Hello"
     r.absent(b"World")
 
@@ -284,7 +284,7 @@ def test_one_form_placed_twice_with_a_box_on_one_placement():
 
 def test_one_form_on_two_pages_with_a_box_on_one_page():
     data = pdf_of(b"/Fm1 Do", b"/Fm1 Do", build=form_with(HELLO))
-    r = Round(data, {0: [WORLD]}, gone={0: ["World"]}).ok()
+    r = Round(data, {0: [WORLD]}, words={0: ["World"]}).ok()
     assert (text(r.data, 0), text(r.data, 1)) == ("Hello", "Hello World")
     assert 1 not in r.pages
 
@@ -300,7 +300,7 @@ def test_one_form_on_two_pages_with_a_box_on_one_page():
 ])
 def test_a_turned_page_and_one_that_does_not_start_at_nought(keys):
     data = pdf_of(HELLO + b" BT /F1 10 Tf 100 650 Td (Another line) Tj ET", keys=keys)
-    r = Round(data, {0: [WORLD]}, gone={0: ["World"]}).ok()
+    r = Round(data, {0: [WORLD]}, words={0: ["World"]}).ok()
     assert places(r.data) == survivors(data, [WORLD])
     r.absent(b"World")
 
@@ -437,8 +437,8 @@ def test_an_inline_image_partly_under_a_box_sends_the_page_to_the_fallback():
     outside the box goes with it, which check (b) sees."""
     r = Round(pdf_of(INLINE + b" " + HELLO), {0: [TOP_RIGHT]})
     assert r.pages[0].removal.images_out == 1
-    assert len(r.pages[0].failed) == 1 and r.pages[0].failed[0].startswith("(b)")
-    r.flat(0, *r.pages[0].failed).absent(b"\x10\x20\x30\x40")
+    assert len(r.pages[0].reasons) == 1 and r.pages[0].reasons[0].startswith("(b)")
+    r.flat(0, *r.pages[0].reasons).absent(b"\x10\x20\x30\x40")
 
 
 def test_a_picture_behind_a_letter_is_taken_out_and_the_letter_stays():
@@ -446,8 +446,8 @@ def test_a_picture_behind_a_letter_is_taken_out_and_the_letter_stays():
     box too, and the text printed over it is neither removed nor moved."""
     data = with_image(IMAGES["RGB"], DRAW + b" BT /F1 10 Tf 60 100 Td (Hello World) Tj ET " + HELLO)
     box = box_over(data, 17, 22)                                         # the second "World", off the picture
-    r = Round(data, {0: [box]}, gone={0: ["nothing"]}, pictures={0: [(60, 70, 120, 120)]}).ok()
-    assert r.pages[0].pictures.images_out == 1 and r.pages[0].pictures.images_were == [(50, 60, 250, 160)]
+    r = Round(data, {0: [box]}, words={0: ["nothing"]}, image_boxes={0: [(60, 70, 120, 120)]}).ok()
+    assert r.pages[0].image_removal.images_out == 1 and r.pages[0].image_removal.images_were == [(50, 60, 250, 160)]
     assert text(r.data).split() == ["Hello", "Hello", "World"]
     assert (drawn(r.data)[792 - 160:792 - 110, 150:250] > 250).all()        # paper where the picture was
     r.absent(NOISE.tobytes())
@@ -455,7 +455,7 @@ def test_a_picture_behind_a_letter_is_taken_out_and_the_letter_stays():
 
 def test_a_refused_page_with_a_picture_box_is_flattened_with_that_box_black_too():
     data = with_image(IMAGES["RGB"], DRAW + b" BT /F1 10 Tf 60 300 Td (Hello World) Tj 4 Tr (clip) Tj ET")
-    r = Round(data, {0: [box_over(data, 11, 15)]}, pictures={0: [(60, 70, 120, 120)]})
+    r = Round(data, {0: [box_over(data, 11, 15)]}, image_boxes={0: [(60, 70, 120, 120)]})
     r.flat(0, "not removed: text used as a clipping shape")
     assert (drawn(r.data)[792 - 118:792 - 72, 62:118] < 5).all()
 
@@ -481,7 +481,7 @@ def test_a_stroke_whose_width_reaches_outside_the_box_stays():
 def test_a_link_over_a_removed_address_sends_the_page_to_the_fallback():
     data = pdf_of(b"BT /F1 10 Tf 100 700 Td (Visit www.example.org/someone today) Tj ET",
                   keys=link_over((128, 696, 245, 708), "https://www.example.org/someone"))
-    r = Round(data, {0: [box_over(data, 6, 29)]}, gone={0: ["www.example.org/someone"]})
+    r = Round(data, {0: [box_over(data, 6, 29)]}, words={0: ["www.example.org/someone"]})
     r.flat(0, "(c) 1 annotation(s) touch a box").absent(b"someone")
     pdf = pikepdf.open(io.BytesIO(r.data))
     assert "/Annots" not in pdf.pages[0].obj
@@ -547,13 +547,13 @@ def test_what_the_redactor_refuses_is_flattened_with_its_boxes_black(content, bu
 def test_a_soft_mask_that_only_draws_a_shape_is_no_reason_to_flatten():
     data = pdf_of(b"q /GS1 gs 0 0 0 rg 300 300 100 100 re f Q " + HELLO,
                   build=lambda pdf, res: res.__setitem__("/ExtGState", soft_mask(pdf, b"1 g 300 300 50 100 re f")))
-    Round(data, {0: [WORLD]}, gone={0: ["World"]}).ok().absent(b"World")
+    Round(data, {0: [WORLD]}, words={0: ["World"]}).ok().absent(b"World")
 
 
 def test_a_page_burned_whole_with_tabs_in_a_row_keeps_no_text_and_is_not_flattened():
     """Tabs are codes the font gives no width; with the whole page boxed, where they stand does not matter."""
     data = pdf_of(b"BT /F1 10 Tf 100 700 Td (Name:\t\t\t\t) Tj 0 -20 Td (Hello World) Tj ET")
-    r = Round(data, {0: [(0, 0, 612, 792)]}, gone={0: ["World"]}).ok()
+    r = Round(data, {0: [(0, 0, 612, 792)]}, words={0: ["World"]}).ok()
     assert text(r.data) == "" and not glyphs(r.data)
 
 
@@ -573,8 +573,8 @@ def test_a_page_whose_box_is_not_where_the_caller_places_it_is_burned_whole():
     trusted either: the page is burned whole, a black picture."""
     data = pdf_of(HELLO, HELLO, keys=lambda pdf, pages: pages[0].obj.__setitem__("/CropBox", Array([-20, -30, 700, 900])))
     there = {0: (0, 0, 612, 792), 1: (0, 0, 612, 792)}
-    Round(data, {0: [WORLD], 1: [WORLD]}, page_boxes=there).ok(0).ok(1)
-    r = Round(data, {0: [WORLD], 1: [WORLD]}, page_boxes={**there, 0: (-20, -30, 700, 900)})
+    Round(data, {0: [WORLD], 1: [WORLD]}, whole_pages=there).ok(0).ok(1)
+    r = Round(data, {0: [WORLD], 1: [WORLD]}, whole_pages={**there, 0: (-20, -30, 700, 900)})
     r.flat(0, "not removed: the boxes are not where the page is").ok(1)
     assert (drawn(r.data, 0) < 40).all()
 
@@ -592,7 +592,7 @@ def test_a_page_the_redactor_damaged_is_flattened_from_the_original(monkeypatch)
     monkeypatch.setattr(flatten, "remove", careless)
     data = pdf_of(HELLO + b" BT /F1 10 Tf 100 600 Td (Kept line) Tj ET")
     r = Round(data, {0: [WORLD]})
-    assert r.pages[0].flattened and {w[:3] for w in r.pages[0].failed} == {"(b)", "(d)"}
+    assert r.pages[0].flattened and {w[:3] for w in r.pages[0].reasons} == {"(b)", "(d)"}
     px = drawn(r.data)
     assert (px[792 - 608:792 - 598, 100:140] < 128).any()        # "Kept line", drawn from the original
     assert (px[792 - 712:792 - 695, 128:160] < 16).all()         # the box, black

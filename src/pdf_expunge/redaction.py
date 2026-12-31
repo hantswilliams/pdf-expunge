@@ -234,6 +234,6 @@ def _drawn_with(words: list[str], source: bytes, pictures: dict[int, list[Box]])
 
 def _page_report(result: PageResult) -> PageReport:
     if result.flattened:
-        return PageReport(became_picture=True, reasons=tuple(result.failed))
+        return PageReport(became_picture=True, reasons=tuple(result.reasons))
     r = result.removal
     return PageReport(r.glyphs, r.images, r.images_out, r.drawings)
