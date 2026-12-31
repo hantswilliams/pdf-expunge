@@ -135,7 +135,7 @@ def _plan(content: Content, boxes: list[Box], share: float, cannot: list[str], t
     split: set[int] = set()          # doubtful runs (Glyph.run) of which some glyph is to stay
     for g in content.glyphs if text else ():
         hit = under(g, boxes, share)
-        by_op[g.op].append((g, hit))
+        by_op[g.instruction_index].append((g, hit))
         if g.run and not hit:
             split.add(g.run)
     for op, found in by_op.items():
@@ -156,7 +156,7 @@ def _plan(content: Content, boxes: list[Box], share: float, cannot: list[str], t
         plan.children.append((use, child))
         plan.glyphs += child.glyphs
         if child.glyphs:
-            untag(use.op)            # a tag here around the form holds a copy of what went inside it
+            untag(use.instruction_index)            # a tag here around the form holds a copy of what went inside it
     return plan
 
 
@@ -181,7 +181,7 @@ def _plan_rest(pdf: pikepdf.Pdf, plan: _Plan, boxes: list[Box], images: str, dra
     for use in content.images if images != KEEP else ():
         if use.name is None or images == WHOLE:
             if touches(use.ctm, boxes):
-                plan.cut.add(use.op)
+                plan.cut.add(use.instruction_index)
                 done.images_out += 1
                 done.images_were.append(_drawn_at(use.ctm))
                 if use.name is not None:
@@ -192,13 +192,13 @@ def _plan_rest(pdf: pikepdf.Pdf, plan: _Plan, boxes: list[Box], images: str, dra
             continue
         done.replaced.append(use.obj)
         if found.whole:
-            plan.cut.add(use.op)
+            plan.cut.add(use.instruction_index)
             done.images_out += 1
             done.images_were.append(_drawn_at(use.ctm))
             if found.why:
                 done.unread.append(found.why)
         else:
-            plan.images[use.op] = found.new
+            plan.images[use.instruction_index] = found.new
             done.images += 1
     for d in content.paths if drawings else ():
         if d.clean and not d.clip and d.paint != "n" and _covered(d.bbox, boxes):
@@ -361,7 +361,7 @@ def _build(pdf: pikepdf.Pdf, plan: _Plan, done: Removal) -> tuple[bytes, dict[st
         else:
             needed |= wanted
         name = _fresh_name(content.resources, taken)
-        renamed[use.op], added[name] = name, form
+        renamed[use.instruction_index], added[name] = name, form
         done.forms += 1
         done.replaced.append(use.obj)
     for op, image in plan.images.items():

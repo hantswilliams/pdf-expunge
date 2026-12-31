@@ -60,7 +60,7 @@ def test_tj_places_each_code_by_the_fonts_widths():
     c = layout(*page_of(b"BT /F1 10 Tf 100 700 Td (Hello) Tj ET"))
     assert origins(c) == [(100, 700), (107.22, 700), (112.78, 700), (115.0, 700), (117.22, 700)]
     g = c.glyphs[1]
-    assert (g.op, g.item, g.start, g.end, g.cid) == (3, 0, 1, 2, ord("e"))
+    assert (g.instruction_index, g.item, g.start, g.end, g.cid) == (3, 0, 1, 2, ord("e"))
     assert g.advance == pytest.approx(556)
     x0, y0, x1, y1 = g.bbox
     assert (x0, x1) == pytest.approx((107.22, 112.78))

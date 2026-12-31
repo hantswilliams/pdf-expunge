@@ -311,11 +311,11 @@ def _redrawn(content, boxes: list[Box], share: float, known: dict[int, bool] | N
     by `id`, when the caller worked it out already."""
     known = known or {}
     goes = [known[id(g)] if id(g) in known else under(g, boxes, share) for g in content.glyphs]
-    cut = {g.op for g, gone in zip(content.glyphs, goes) if gone}
+    cut = {g.instruction_index for g, gone in zip(content.glyphs, goes) if gone}
     stay: dict[int, list[Box]] = {}
     for g, gone in zip(content.glyphs, goes):
-        if g.op in cut and not gone:
-            stay.setdefault(g.op, []).append(g.bbox)
+        if g.instruction_index in cut and not gone:
+            stay.setdefault(g.instruction_index, []).append(g.bbox)
     out = list(stay.values())
     for use in content.forms:
         out += _redrawn(use.content, boxes, share, known)
