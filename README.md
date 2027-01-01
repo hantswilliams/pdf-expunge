@@ -18,13 +18,13 @@ comments and form values can still appear on the page.
 You need Python 3.11 or later. With pip:
 
 ```
-pip install "pdf-expunge==0.1.0a1"
+pip install "pdf-expunge==0.1.0a2"
 ```
 
 With uv:
 
 ```
-uv add "pdf-expunge==0.1.0a1"
+uv add "pdf-expunge==0.1.0a2"
 ```
 
 Include the version number: pip and uv normally skip alpha releases. Version
@@ -65,6 +65,18 @@ pages you didn't mark. The search ignores case and spaces, so "Ann" also
 matches "Joanne" and "Jan Newton". If it finds a match, `redact` raises
 `StillReadableError` and returns no PDF. It can't read words that exist only
 as pixels in an image, such as a scan with no text layer.
+
+**`labels`**: optional text to write in white on a box, such as `[NAME]`:
+
+```python
+box = (72, 700, 180, 715)
+result = redact("letter.pdf", boxes={1: [box]}, labels={1: [(box, "[NAME]")]})
+```
+
+Each label names one of that page's boxes. The text is made as large as fits
+the box and reads upright on the page as it is displayed. A label that would
+be smaller than 4 points is left out; `result.report.pages[1].labels_left_out`
+counts those. Labels can't be given on the command line.
 
 On the command line, where an existing file is never overwritten:
 
@@ -107,6 +119,8 @@ order they run:
 - A PDF that needs a password is refused. One that opens freely but is locked
   against editing works, and comes out unlocked.
 - Digital signatures are removed; changing the file would break them anyway.
+- A label can hold Western European letters only. It is written in Helvetica,
+  which has no Cyrillic, Greek, Hebrew, Arabic, Chinese, Japanese or Korean.
 - Don't call it from several threads at once, because PDFium isn't safe to use
   that way. Use separate processes.
 
@@ -120,6 +134,7 @@ text from the document. A file that can't be opened from disk is the usual
 |---|---|
 | `StillReadableError` | a `must_not_remain` word is still there; `.pages` says where |
 | `BoxError` | a box is empty, off its page, or on a page that doesn't exist |
+| `LabelError` | a label isn't on one of its page's boxes, is blank, has a character Helvetica lacks, or holds a `must_not_remain` word |
 | `PasswordNeededError` | the PDF needs a password |
 | `HiddenDataError` | some hidden data couldn't be removed |
 | `UnreadablePdfError` | not a PDF, or too damaged |
@@ -143,6 +158,41 @@ It reads page text only. It can search a scan's text layer, if there is one,
 but not the picture itself. It doesn't read comments, form fields, attachments
 or document properties. An empty result is not proof that a PDF is safe to
 share.
+
+## The same picture on every computer
+
+A PDF often names a font, such as Helvetica, without carrying it. PDFium then
+uses whatever font the computer has, so a page that becomes a picture can
+look slightly different on a Mac, on Windows and on Linux. To get the same
+picture everywhere, call this once when your program starts, before any PDF
+is opened:
+
+```python
+import pdf_expunge
+
+pdf_expunge.use_builtin_fonts()
+assert pdf_expunge.draws_with_builtin_fonts()
+```
+
+PDFium then draws with the fonts built into it. Two things to know:
+
+- It restarts PDFium. A PDF your program already has open with pypdfium2
+  will break, so call it first.
+- Text in Cyrillic, Greek, Hebrew, Arabic, Chinese, Japanese or Korean whose
+  font isn't inside the PDF is drawn blank on a page that becomes a picture.
+  PDFium has no built-in font for it.
+
+Importing pdf-expunge never changes PDFium. Only this call does.
+
+## Advanced: the steps inside `redact()`
+
+`redact()` is the supported way to use pdf-expunge. A program that has to run
+the steps itself, for example to read the pages between them, can take them
+from `pdf_expunge.engine`. Its docstring lists the steps in order.
+
+These names may change in any release before 1.0. Pin an exact version if you
+use them; the changelog lists every change. Inside the engine, pages are
+counted from 0, and a label comes with its font size.
 
 ## Where the method comes from
 

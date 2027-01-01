@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "pdf-expunge"
-version = "0.1.0a1"
+version = "0.1.0a2"
 description = "Take text, pictures and hidden data out of PDFs for good, and check that they are gone."
 readme = "README.md"
 requires-python = ">=3.11"

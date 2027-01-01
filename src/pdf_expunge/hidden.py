@@ -457,6 +457,21 @@ def _xmp_left(pdf: pikepdf.Pdf) -> int:
 
 # ---- the reader ---------------------------------------------------------------------------
 
+def bookmark_titles(pdf: pikepdf.Pdf) -> list[str]:
+    """Every bookmark's title, in the order the outline lists them."""
+    return [str(item.get("/Title", "")) for item in _outline_items(pdf)]
+
+
+def document_properties(pdf: pikepdf.Pdf) -> dict[str, str]:
+    """The document properties: title, author, subject, keywords, creator
+    and producer, each "" when the PDF does not give it."""
+    info = pdf.trailer.get("/Info")
+    if not isinstance(info, Dictionary):
+        return {}
+    return {key: str(info.get(f"/{key.capitalize()}", "")) for key in
+            ("title", "author", "subject", "keywords", "creator", "producer")}
+
+
 def left(pdf: pikepdf.Pdf) -> dict[str, int]:
     """What a written PDF still keeps off its pages, by kind."""
     found: Counter = Counter()

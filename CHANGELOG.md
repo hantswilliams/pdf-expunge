@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.0a2 (unreleased)
+
+Everything here is an addition. A call that uses none of it gives the same
+PDF as 0.1.0a1.
+
+- `redact(labels=...)`: text written in white on a box, such as `[NAME]`.
+  A page's report has two new counts, `labels` and `labels_left_out`.
+- `LabelError`, for a label that can't be written as asked.
+- `use_builtin_fonts()` makes PDFium draw with the fonts built into it, so a
+  page that becomes a picture looks the same on every computer.
+  `draws_with_builtin_fonts()` says whether it does.
+- `pdf_expunge.engine`: the steps inside `redact()`, for programs that run
+  them one by one. Advanced, and may change before 1.0.
+
 ## 0.1.0a1 (2026-12-31)
 
 - `redact()` and `pdf-expunge redact`: take text, pictures and drawings under
