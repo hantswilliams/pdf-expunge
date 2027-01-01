@@ -194,6 +194,41 @@ These names may change in any release before 1.0. Pin an exact version if you
 use them; the changelog lists every change. Inside the engine, pages are
 counted from 0, and a label comes with its font size.
 
+## How it compares
+
+Other Python tools also remove content for real, not just cover it. This
+table was put together in January 2027 from each project's own documentation.
+We haven't run them side by side, and corrections are welcome.
+
+| | Licence | Under a box | Hidden data | Checks its own work |
+|---|---|---|---|---|
+| **pdf-expunge** | Apache-2.0 | removes text, image pixels and covered drawings | removed in the same call, then looked for again | two readers, PDFium and pdfminer, on every page with a box; a page that fails becomes a picture |
+| [PyMuPDF](https://pymupdf.readthedocs.io/) | AGPL-3.0, or a paid licence | removes text, image pixels and drawings | a separate call, `scrub()` | none built in |
+| [pdfwords](https://pypi.org/project/pdfwords/) | Apache-2.0 | removes text, image pixels and drawings | a separate call, `scrub()` | reads the page again with PDFium; an error if a character is left |
+| [pdf-redactor](https://github.com/JoshData/pdf-redactor) | CC0 | replaces text that matches a pattern; images stay | document properties and XMP | none built in |
+
+How to choose:
+
+- **PyMuPDF** is the oldest and most widely used, and does far more than
+  redact. Its licence is the AGPL unless you buy one, which rules it out for
+  some projects.
+- **pdfwords** is the closest to pdf-expunge in licence and method. It also
+  extracts, searches and inserts text, and it follows PyMuPDF's method names.
+- **pdf-expunge** does one job. What sets it apart: hidden data is removed by
+  default and looked for again at the end; each page is checked by two
+  readers that share no code; a page that can't be changed safely becomes a
+  picture, not an error; `must_not_remain` is looked for on every page; and
+  no report or error message holds text from the document. It has no AGPL or
+  GPL dependency.
+
+What pdf-expunge doesn't do: find the text to box, read scans (OCR), or write
+labels outside Western European letters. The tools above that search for text
+can be used to find the boxes.
+
+Outside Python, [Stirling-PDF](https://github.com/Stirling-Tools/Stirling-PDF)
+is an application with a redaction tool, and
+[EmbedPDF](https://github.com/embedpdf/runtime) redacts in the browser.
+
 ## Where the method comes from
 
 The way text and pictures are removed is adapted from
