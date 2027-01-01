@@ -32,6 +32,9 @@ Include the version number: pip and uv normally skip alpha releases. Version
 
 ## Redact
 
+To see it work on a made-up letter first, open the
+[starter notebook](examples/quickstart.ipynb).
+
 ```python
 from pdf_expunge import redact
 
