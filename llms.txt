@@ -1,0 +1,187 @@
+# pdf-expunge
+
+> A Python package that removes content from PDFs for real. You give it page
+> numbers and rectangles. It takes the text and image content under them out
+> of the file, draws black boxes, removes hidden data such as bookmarks and
+> attachments, and checks its own work. Apache-2.0. Alpha.
+
+This file is for AI models and agents that write code with pdf-expunge or
+call it as a tool. Everything needed to use it correctly is on this page.
+
+## When to use it
+
+Use it when a PDF must be shared without some of its content, and that
+content must not be recoverable from the file.
+
+It does not decide what to redact. You, or another tool, find the words and
+turn them into rectangles. pdf-expunge removes what is under them.
+
+It does not read pictures. A scanned page with no text layer has no text to
+search, so you need OCR to find what to box on it.
+
+## Install
+
+```
+pip install "pdf-expunge==0.1.0a2"
+```
+
+Give the version. pip and uv skip alpha releases otherwise, and version 0.0.1
+can't redact. Python 3.11 or later.
+
+## The one call
+
+```python
+from pdf_expunge import redact
+
+box = (72, 700, 180, 715)                  # (left, bottom, right, top)
+result = redact(
+    "letter.pdf",                          # a path, or the file's bytes
+    boxes={1: [box]},                      # page numbers start at 1
+    must_not_remain=["Jane Example"],      # optional
+    labels={1: [(box, "[NAME]")]},         # optional
+)
+with open("letter-redacted.pdf", "xb") as file:     # "xb" never overwrites
+    file.write(result.pdf)
+```
+
+- `result.pdf` is the new file's bytes. The input file is never changed.
+- `result.report.pages` is a dict by page number. Each page has `characters`,
+  `pictures_changed`, `pictures_removed`, `drawings_removed`,
+  `became_picture`, `reasons`, `labels` and `labels_left_out`.
+- `result.report.picture_pages` lists pages that became pictures.
+- `result.report.hidden_summary` is a sentence such as "2 bookmarks removed",
+  or "" when there was none.
+
+## Boxes
+
+A box is `(left, bottom, right, top)` in PDF points, 72 to the inch, measured
+from the bottom left of the page, before any page rotation.
+
+Most PDF readers measure from the top. For a word from pdfplumber, on an
+unrotated page that starts at 0, 0:
+
+```python
+import pdfplumber
+
+with pdfplumber.open("letter.pdf") as pdf:
+    page = pdf.pages[0]
+    boxes = [(found["x0"] - 1, page.height - found["bottom"] - 1,
+              found["x1"] + 1, page.height - found["top"] + 1)
+             for found in page.search("Jane Example", regex=False)]
+```
+
+Rules that matter:
+
+- A character is removed when a box covers its middle, or a tenth or more
+  of it. Make the box a little larger than the word, as above, but not so
+  large that it touches the words beside or the lines above and below.
+- A drawing (a line or a shape) is removed only when one box covers all of
+  it. Several boxes that cover it between them do not remove it.
+- Part of an image under a box is blanked. The rest of the image stays.
+
+## must_not_remain
+
+A list of words or phrases that must not be readable on any page at the end,
+including pages with no box. If one is found, `redact` raises
+`StillReadableError` and returns no PDF. `error.pages` lists the page
+numbers. The message never holds the word.
+
+The search ignores case and spaces. So a short word also matches inside a
+longer one: "Ann" matches "Joanne". Use full names and whole numbers.
+
+Always pass `must_not_remain` when you know the values that must go. It is
+what catches a name that appears a second time somewhere you did not box.
+
+## labels
+
+Each label is `(box, text)`, and the box must be one of that page's boxes.
+The text is written in white on the black box, as large as fits. A label too
+long for its box is left out and counted in `labels_left_out`.
+
+`LabelError` is raised for a label that is blank, is not on a box, has a
+character outside Western European letters, or holds a `must_not_remain`
+word. Never put the removed value in a label.
+
+## Errors
+
+Every failure about a PDF is a `PdfExpungeError`. No message holds text from
+the document, so messages are safe to log or to show to a model.
+
+| Error | Meaning | What to do |
+|---|---|---|
+| `StillReadableError` | a `must_not_remain` word is still on `.pages` | box the other places it appears, then call again |
+| `BoxError` | a box is empty, off its page, or on a page that doesn't exist | fix the box; it is also a `ValueError` |
+| `LabelError` | a label can't be written as asked | fix the label; it is also a `ValueError` |
+| `PasswordNeededError` | the PDF needs a password | ask for an unlocked file |
+| `HiddenDataError` | hidden data could not all be removed | do not share the file |
+| `UnreadablePdfError` | not a PDF, or too damaged | ask for another copy |
+
+A path that can't be read raises the usual `OSError`.
+
+## Check a PDF someone else redacted
+
+```python
+from pdf_expunge import still_readable
+
+still_readable("redacted.pdf", ["Jane Example"])    # {1: ["Jane Example"]}, or {}
+```
+
+It reads page text only: not pictures, comments, form fields, attachments or
+document properties. An empty result is not proof that a file is safe.
+
+## Command line
+
+```
+pdf-expunge redact in.pdf out.pdf --box 1,72,700,180,715 --must-not-remain "Jane Example"
+pdf-expunge check redacted.pdf "Jane Example" 12345
+```
+
+`--box` is `PAGE,LEFT,BOTTOM,RIGHT,TOP` and can be repeated. The output file
+must not exist yet. Labels can't be given on the command line.
+
+Exit codes for `redact`: 0 the PDF was written, 1 a word would still have
+been readable and nothing was written, 2 it could not run.
+Exit codes for `check`: 0 nothing found, 1 something found, 2 it could not run.
+
+## A safe workflow for an agent
+
+1. Read the PDF's text and word positions with a PDF reader such as
+   pdfplumber.
+2. Decide what must go. This is your job, or a detection tool's.
+3. Turn each occurrence into a box on its page.
+4. Call `redact` with the boxes, and with every value in `must_not_remain`.
+5. On `StillReadableError`, look at `error.pages`, add boxes there and call
+   again. Do not drop the word from `must_not_remain` to make the error stop.
+6. Read `result.report`. Tell the person which pages became pictures, since
+   their text can no longer be searched or selected.
+7. Write `result.pdf` to a new file. Tell the person to review it before
+   sharing: this is an alpha.
+
+## Limits to tell the person about
+
+- It removes what is under the boxes. It does not find what to box.
+- `must_not_remain` can't see words inside a picture or a scan, and misses a
+  word split by a hyphen at the end of a line.
+- A page that can't be changed safely becomes a picture of itself with the
+  boxes black. Its text can't be searched or selected afterwards.
+- Digital signatures are removed. A PDF that opens freely but is locked
+  against editing comes out unlocked.
+- Not safe to call from several threads at once. Use separate processes.
+- It runs on the computer it is installed on and makes no network
+  connection.
+
+## Other names in the package
+
+- `use_builtin_fonts()`: call once at startup, before any PDF is opened, to
+  make a page that becomes a picture look the same on every computer.
+  `draws_with_builtin_fonts()` says whether it took effect.
+- `pdf_expunge.engine`: the steps inside `redact()`, for programs that run
+  them one by one. Advanced, and may change before 1.0. Prefer `redact()`.
+- `Redaction`, `Report` and `PageReport`: the types of `result`,
+  `result.report` and each entry of `result.report.pages`.
+
+## More
+
+- [README](https://github.com/hantswilliams/pdf-expunge/blob/main/README.md): the same ground with more detail, and how it compares with other tools
+- [Changelog](https://github.com/hantswilliams/pdf-expunge/blob/main/CHANGELOG.md): what changed in each version
+- [PyPI](https://pypi.org/project/pdf-expunge/): releases
