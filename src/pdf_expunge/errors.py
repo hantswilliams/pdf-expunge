@@ -20,6 +20,11 @@ class BoxError(PdfExpungeError, ValueError):
     """A box is on a page that does not exist, is empty, or is off its page."""
 
 
+class LabelError(PdfExpungeError, ValueError):
+    """A label is not on one of its page's boxes, is blank, has a character
+    Helvetica cannot show, or holds a word that must not remain."""
+
+
 class HiddenDataError(PdfExpungeError):
     """Data the PDF keeps off its pages could not all be taken out."""
 
