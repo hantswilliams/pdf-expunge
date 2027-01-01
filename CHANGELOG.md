@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0a2 (unreleased)
+## 0.1.0a2 (2027-01-01)
 
 Everything here is an addition. A call that uses none of it gives the same
 PDF as 0.1.0a1.
