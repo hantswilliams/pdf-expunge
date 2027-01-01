@@ -13,6 +13,24 @@ comments and form values can still appear on the page.
 
 **Alpha release.** Review the finished PDF before sharing it.
 
+## In an AI workflow
+
+A language model is good at finding what should be redacted: the names,
+numbers and addresses in a document. It can't be trusted to remove them from
+a PDF. pdf-expunge is the step that does the removing:
+
+1. A model, or a detection tool, reads the PDF and decides what must go.
+2. pdf-expunge removes it and checks each page. Given the values as
+   `must_not_remain`, it raises an error if one can still be read.
+3. The report and the error messages hold counts and page numbers, never text
+   from the document, so they can go back to the model or into a log.
+
+It runs on your own computer and makes no network connection. The model that
+finds the values does read the document, so choose where that model runs.
+
+[llms.txt](llms.txt) is a one-page guide written for models and agents: the
+call, the coordinates, the errors and a safe order of steps.
+
 ## Install
 
 You need Python 3.11 or later. With pip:
